@@ -22,6 +22,9 @@ internal sealed class NativeReportFields
     private readonly Dictionary<int, string> summarySources = [];
     private readonly Dictionary<int, string> mapValues = [];
     internal string? MapValue(ControlRecord map) => mapValues.GetValueOrDefault(map.Start);
+    private readonly HashSet<int> nestedCharts = [];
+    internal ChartDefinition? Chart(ControlRecord control) =>
+        control.Chart is { } chart && nestedCharts.Contains(control.Start) ? chart with { NestedSeries = true } : control.Chart;
     private readonly Dictionary<int, PrintedSummary> printedSummaries = [];
     private readonly Dictionary<int, byte> summaryTypes = [];
     internal byte? SummaryType(int slot) => summaryTypes.TryGetValue(slot, out var type) ? type : null;
@@ -105,6 +108,26 @@ internal sealed class NativeReportFields
         return value.Name;
     }
 
+    // A group chart can draw one series for each subgroup. Check the group of the
+    // referenced summary itself, since its caption can be identical at every level.
+    private static bool NestedSeries(ReportDefinitionPart part, ControlRecord chart, TslvRecord[] summaries, int groupCount)
+    {
+        if (chart.Chart?.ReportGroupIndex is not { } outer) return false;
+        foreach (var record in part.Records.GetRange(chart.Start + 2, chart.End - chart.Start - 2))
+        {
+            int at = 6;
+            if (record is not { Tag: 287, Schema: 0x700, Data: [_, _, 0, 0, 0, 1, ..] } ||
+                NativeSummaryDefinition.ReadReference(record.Data, ref at) is not { Pool: 2 } reference ||
+                reference.Slot >= summaries.Length || record.Data.Length != at + 4 ||
+                summaries[reference.Slot] is not { Schema: 0x700 } summary ||
+                !NativeDatabaseFields.Nested(summary.Data, 126, out var body) ||
+                summary.Data.AsSpan(8 + body.Length) is not [0, 1, var high, var low]) continue;
+            int level = (high << 8) | low;
+            if (level > outer + 1 && level <= groupCount && record.ReadInt32BE(at) == level) return true;
+        }
+        return false;
+    }
+
     public static NativeReportFields Read(ReportDefinitionPart part, ReportDefinition report)
     {
         var result = new NativeReportFields();
@@ -127,6 +150,8 @@ internal sealed class NativeReportFields
         var summaries = pools[127].ToArray();
         if (summaries.Length > 0 && summaries.Length == BinaryPrimitives.ReadUInt16BigEndian(census.AsSpan(8)))
         {
+            foreach (var chart in part.Controls.Where(c => c.Chart?.ReportGroupIndex != null))
+                if (NestedSeries(part, chart, summaries, report.Groups.Count)) result.nestedCharts.Add(chart.Start);
             foreach (var map in part.Controls.Where(c => c.Kind == "Map"))
                 if (ReadMapValue(part, map, summaries, report) is { } value)
                     result.mapValues.Add(map.Start, value);

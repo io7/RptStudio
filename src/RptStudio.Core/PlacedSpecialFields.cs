@@ -83,7 +83,7 @@ internal static class PlacedSpecialFields
         ReportLayout Visit(ReportLayout scope, ReportDefinition definition, string path)
         {
             if (projected.TryGetValue(definition, out var prior)) return prior;
-            var result = Project(scope, path.Length == 0 ? values : values.ForSubreport(), definition);
+            var result = Project(GroupCaptions(scope, definition), path.Length == 0 ? values : values.ForSubreport(), definition);
             if (scope.Subreports.Count > 0)
             {
                 var placements = definition.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>()
@@ -98,6 +98,30 @@ internal static class PlacedSpecialFields
             }
             projected.Add(definition, result);
             return result;
+        }
+    }
+
+    // Project only the placed caption. Membership, ranking and summaries keep the group's key.
+    // A gathered Others group has its own name and cannot take the first row's description.
+    private static ReportLayout GroupCaptions(ReportLayout layout, ReportDefinition report)
+    {
+        if (!layout.Groups.Any(g => g.CaptionField != null)) return layout;
+        var captions = layout.Groups.Where(g => g.CaptionField != null && g.Ranking is not { Count: > 0, Discard: false })
+            .ToDictionary(g => NativeGroupRecords.GroupName(g.Level), g => g.CaptionField!);
+        return layout with { Sections = layout.Sections.Select(b => b with
+            { Objects = b.Objects.Select(o => Place(b.FileIndex, o)).ToArray() }).ToArray() };
+
+        LayoutObject Place(int section, LayoutObject site)
+        {
+            if (site.Kind != "Field" || site.Binding == null || !captions.TryGetValue(site.Binding, out string? source)) return site;
+            var objects = report.Sections[section].Objects;
+            if (objects.OfType<FieldObject>().Where(f => f.Name == site.Name && f.Bounds == site.Bounds &&
+                f.FieldName == site.Binding && f.SummaryFunction == null).Take(2).ToArray() is not [var field]) return site;
+            // The print model uses the bare column. The placement retains its qualified
+            // source for shared column names and for the missing-input check.
+            objects[objects.IndexOf(field)] = new FieldObject { Name = field.Name, FieldName = source[(source.LastIndexOf('.') + 1)..],
+                Bounds = field.Bounds, Format = field.Format, SuppressOverride = field.SuppressOverride, SuppressFormula = field.SuppressFormula };
+            return site with { Binding = source };
         }
     }
 

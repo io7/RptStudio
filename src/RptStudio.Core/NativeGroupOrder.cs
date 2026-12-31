@@ -31,6 +31,7 @@ public sealed record LayoutGroup(string Id, string Field, string Order, bool Can
     public IReadOnlyList<string>? NamedGroupOperators { get; init; }
     // The stored top or bottom N, for the print.
     internal GroupRanking? Ranking { get; init; }
+    internal string? CaptionField { get; init; }
 }
 
 internal sealed record NativeGroupOrder(int ConditionOffset, int? SortOffset)
@@ -46,6 +47,7 @@ internal sealed record NativeGroupOrder(int ConditionOffset, int? SortOffset)
         // The whole record is as RptStudio knows it, so its formula reference is certain.
         internal bool Known { get; init; }
         internal int? SortFormulaSlot { get; init; }
+        internal int? CaptionSlot { get; init; }
     }
     private sealed record RecordSort(string Field, int Order, int Offset, bool Ordinary);
 
@@ -185,6 +187,7 @@ internal sealed record NativeGroupOrder(int ConditionOffset, int? SortOffset)
                 PrintedInterval = interval == null && group.Condition != GroupCondition.EachValue ? group.Condition.ToString() : null,
                 Interval = interval, CanEditInterval = canEditInterval, Intervals = canEditInterval ? intervals : null,
                 Ranking = c is { Rank: { Count: >= 0 } rank } ? GroupRanking.Read(rank.Count, rank.Discard, rank.OthersName, group.Level, summarySorts, summaries) : null,
+                CaptionField = c is { Record: >= 0, CaptionSlot: int slot } ? CaptionField(part, slot) : null,
                 OrderDetails = details, CanSetOrder = record != null, NamedGroupOperators = record == null ? null : Kind(part, record.Field) switch
                 {
                     null => null,
@@ -222,7 +225,33 @@ internal sealed record NativeGroupOrder(int ConditionOffset, int? SortOffset)
         int order = r.Data[direction] == r.Data[direction + 1] ? r.Data[direction] : -1;
         bool ordinary = r.Schema == 0x700 && n == 0;
         return new(number - 1, field, order, start + direction, hasFormula, ordinary, r.Data[direction - 1], dateType)
-            { OthersName = others, Rank = (n, discard, gathered), Known = known != null, SortFormulaSlot = known == null ? SortFormulaSlot(r) : known.SortFormulaSlot };
+            { OthersName = others, Rank = (n, discard, gathered), Known = known != null, SortFormulaSlot = known == null ? SortFormulaSlot(r) : known.SortFormulaSlot,
+                CaptionSlot = CaptionSlot(r, cursor) };
+    }
+
+    // The first reference after the group order options can point to a generated caption.
+    // Two empty references follow it before the switch that enables the custom group name.
+    private static int? CaptionSlot(TslvRecord r, int at)
+    {
+        if (r.Schema != 0x700 || at > r.Data.Length - 15 || r.Data[at] != 1 ||
+            r.Data.AsSpan(at + 3, 12) is not [255, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]) return null;
+        at += 15;
+        if (NativeSummaryDefinition.ReadReference(r.Data, ref at) is not { Name: "@GroupNameFormula", Pool: 1 } formula ||
+            at > r.Data.Length - 2 || r.ReadInt16BE(at) != 0) return null;
+        at += 2;
+        for (int i = 0; i < 2; i++)
+            if (NativeSummaryDefinition.ReadReference(r.Data, ref at) is not { Name.Length: 0, Slot: ushort.MaxValue }) return null;
+        return at < r.Data.Length && r.Data[at] == 1 ? formula.Slot : null;
+    }
+
+    private static string? CaptionField(ReportDefinitionPart part, int slot)
+    {
+        if (part.Formulas.ElementAtOrDefault(slot) is not
+            { Name: "GroupNameFormula", Purpose: 9, ResultCode: 11, Basic: false, Dependencies: [var source] } formula ||
+            part.DatabaseFields.FindDeclared(source.Name) is not { NativeType.Type: 11 } column ||
+            source.Entry is not [.., 0, var high, var low] || (high << 8 | low) != column.Slot ||
+            formula.Text != $"ToText ({{{source.Name}}})") return null;
+        return column.Source;
     }
 
     /// <summary>How a value of the group's field is written in a condition. Null for a date, a time or a Boolean:

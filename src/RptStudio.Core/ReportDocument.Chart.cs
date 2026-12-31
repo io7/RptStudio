@@ -111,7 +111,7 @@ public sealed partial class ReportDocument
     private static IEnumerable<FormatProperty> ChartExpertRows(ReportDefinitionPart part, ControlRecord control, IEnumerable<FormatProperty> rows, bool main,
         string? unprinted = null)
     {
-        var chart = control.Chart!;
+        var chart = part.ReportFields.Chart(control)!;
         bool editable = main && chart.Type != null && chart.Data is { Editable: true };
         // There the report engine prints a chart of one value, and only one of two values.
         string printing = chart.Printing;

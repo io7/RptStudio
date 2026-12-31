@@ -176,18 +176,22 @@ public sealed record CrossTabDefinition(IReadOnlyList<CrossTabAxis> Rows, IReadO
                 // A full native date axis can have option 4 and still group by
                 // day. Check the declared type and slot before using that option.
                 bool date = false;
+                string? period = null;
                 if (rec.Schema == 0x700 && rec.Data.Length > end + 4)
                 {
                     int slot = rec.ReadInt16BE(end + 1);
+                    var column = rec.Data[end] == 0 ? database?.FindDeclared(field) : null;
+                    if (column?.Slot == slot && column.NativeType?.Type == 15 && rec.Data[end + 3] is 5 or 7)
+                        period = NativeGroupRecords.IntervalName(rec.Data[end + 3]);
                     date = rec.Data[end] switch
                     {
-                        0 => database?.FindDeclared(field) is { NativeType.Type: 9 } column && column.Slot == slot,
+                        0 => column?.Slot == slot && column.NativeType?.Type == 9,
                         1 => field.StartsWith('@') && formulas?.ElementAtOrDefault(slot) is { Purpose: 0, ResultCode: 9 } formula &&
                             formula.Name.Equals(field[1..], StringComparison.OrdinalIgnoreCase),
                         _ => false
                     };
                 }
-                string? period = !date && rec.Data.Length >= end + 4 && rec.Data[end + 3] == 4 ? "Monthly" : null;
+                if (!date && rec.Data.Length >= end + 4 && rec.Data[end + 3] == 4) period = "Monthly";
                 axis.Add(new(field, period) { IsDate = date, SuppressSubtotal = SuppressesSubtotal(rec) });
             }
         }

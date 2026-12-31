@@ -14,10 +14,10 @@ public sealed class SharedVariablePrintTests
     private static byte[] Report() => File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "SharedInvoices.rpt"));
     private static JsonObject Data() => JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "SharedInvoices.json")))!.AsObject();
 
-    private static async Task<string> Print(byte[] report, JsonObject rows)
+    private static async Task<string> Print(byte[] report, JsonObject rows, params string[] warnings)
     {
         var result = await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(rows));
-        Assert.Empty(result.Warnings);
+        Assert.Equal(warnings, result.Warnings);
         using var pdf = PdfDocument.Open(result.Pdf);
         return string.Join("\n", pdf.GetPages().Select(p => ContentOrderTextExtractor.GetText(p)));
     }
@@ -646,7 +646,7 @@ public sealed class SharedVariablePrintTests
         var file = doc.InsertControl(new("", detail, "Field", "Group names", new(0, 340, 5400, 240))
             { BindingKind = "Formula", Binding = "@BothNames" });
         var data = JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "FormulaScorecards.json")))!.AsObject();
-        var text = await Print(file, data);
+        var text = await Print(file, data, ChartWarningTests.ScorecardWarnings);
         Assert.Matches(@"G\[Apex Freight/94(?:" + decimalPoint + @"0+)?\]", text);
         Assert.DoesNotMatch(@"/85(?:[.,]0+)?\]", text);
     }
@@ -672,7 +672,7 @@ public sealed class SharedVariablePrintTests
         doc = ReportDocument.Open(doc.SetScript(new("", "MonthName", "Basic", "String", code)));
         var file = doc.InsertControl(new("", detail, "Field", "Month caption", new(0, 340, 5400, 240)) { BindingKind = "Formula", Binding = "@MonthName" });
         var data = JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "DateScorecards.json")))!.AsObject();
-        string text = await Print(file, data);
+        string text = await Print(file, data, ChartWarningTests.ScorecardWarnings);
         Assert.Contains(january + " - 2026/2026-01-01", text);
         Assert.Equal(3, Regex.Matches(text, january + " - 2025/2025-01-01").Count);
         Assert.DoesNotContain("Bad month", text);

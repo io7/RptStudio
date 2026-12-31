@@ -79,6 +79,59 @@ public sealed class CrossTabDateTests
         Assert.True(Assert.Single(grid.Rows).IsDate);
     }
 
+    private static byte[] TimestampAxis(byte option, int slot = 1) =>
+        NativeReportFixture.ReplaceContents(ByDueDate(option, slot), "", envelope =>
+        {
+            var payload = ContentsCodec.Decode(envelope);
+            var declaration = Assert.Single(TslvReader.ReadAll(payload), r =>
+                r.Tag == 115 && NativeDatabaseFields.StoredType(r.Data) == ("due_date", 9));
+            // The type follows the three nested frame headers and the length-prefixed name.
+            payload[declaration.StreamOffset + 3 * 8 + NativeControlWriter.String("due_date").Length] ^= 9 ^ 15;
+            return ContentsCodec.Encode(payload, envelope);
+        });
+
+    [Theory]
+    [InlineData(7, "Annually", "2025", "2026")]
+    [InlineData(5, "Quarterly", "4/2025", "1/2026")]
+    public async Task TimestampPeriodsGroupBeforeSummingAndSortByCalendar(byte option, string period, string first, string next)
+    {
+        var bytes = TimestampAxis(option);
+        var (grid, table) = Preview(bytes, Data());
+        Assert.Equal(period, Assert.Single(grid.Columns).Period);
+        Assert.Equal(new[] { first, next, "Total" }, table.Headers.Skip(1));
+        Assert.Equal(new[] { "Total", "3.00", "7.00", "10.00" }, table.Rows[^1]);
+        var printed = await PrintedReport.RenderAsync(bytes, Data());
+        Assert.Empty(printed.Warnings);
+        var page = PrintedReport.ReadPage(printed.Pdf, 1).Text;
+        Assert.Contains($"{first} {next} Total", page);
+        Assert.Contains("Total 3.00 7.00 10.00", page);
+    }
+
+    [Fact]
+    public async Task TimestampPeriodsIncludeTheLastEveningAndKeepMissingDatesSeparate()
+    {
+        var bytes = TimestampAxis(5);
+        var data = JsonSerializer.SerializeToElement(new string?[]
+        {
+            "2026-10-01T00:00:00", "2026-06-30T23:59:59", "2026-04-01T09:15:00", null, "2026-09-30T23:59:59"
+        }.Select((date, index) => new { due_date = date, amount_gross = index + 1, invoice_id = index }));
+        var (_, table) = Preview(bytes, data);
+        Assert.Equal(new[] { "", "2/2026", "3/2026", "4/2026", "Total" }, table.Headers.Skip(1));
+        Assert.Equal(new[] { "Total", "4.00", "5.00", "5.00", "1.00", "15.00" }, table.Rows[^1]);
+        var printed = await PrintedReport.RenderAsync(bytes, data);
+        Assert.Empty(printed.Warnings);
+        var page = PrintedReport.ReadPage(printed.Pdf, 1).Text;
+        Assert.Contains("2/2026 3/2026 4/2026 Total", page);
+        Assert.DoesNotContain("1/0001", page);
+        Assert.Contains("Total 4.00 5.00 5.00 1.00 15.00", page);
+    }
+
+    [Fact]
+    public void TimestampPeriodRequiresTheMatchingFieldSlot()
+    {
+        Assert.Null(Assert.Single(Preview(TimestampAxis(7, 2), Data()).Grid.Columns).Period);
+    }
+
     [Fact]
     public void TreatDateLabelsAndMidnightAsOneDayForAStoredDate()
     {

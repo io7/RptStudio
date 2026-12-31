@@ -264,7 +264,7 @@ public sealed class DataTableReportTests
         using var transitJson = JsonDocument.Parse(transitJsonText);
         var transitFromJson = await PrintedReport.RenderAsync(transitTemplate, transitJson.RootElement);
         var transitFromTable = await DataTableReport.RenderAsync(transitTemplate, transitRows);
-        Assert.Empty(transitFromTable.Warnings);
+        Assert.Equal(ChartWarningTests.TransitWarnings, transitFromTable.Warnings);
         AssertSamePrint(transitFromJson, transitFromTable);
 
         // DateTime (with sub-second ticks and differing Kinds) against TemporalStamps.rpt.
