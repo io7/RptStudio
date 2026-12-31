@@ -31,6 +31,7 @@ internal sealed class ReadTimeFormulas
     private readonly string? orderRdl;
     // A record selection that the report engine cannot apply.
     private readonly Field? selection;
+    private readonly string[] countersBeforeSelection = [];
     private readonly ReportDefinition? orderModel;
     private readonly Dictionary<string, Type> types = new(StringComparer.OrdinalIgnoreCase);
     internal IReadOnlyList<FormulaEngine.PrintScript> Scripts { get; }
@@ -100,6 +101,21 @@ internal sealed class ReadTimeFormulas
             }
             // The report engine has the clock of the computer, and the formula engine that of the print.
             else orderModel.RecordSelectionFormula = PrintTimeFunctions.WithClock(written, clock);
+        }
+        // RptStudio evaluates a formula filter after the read pass. A running
+        // value can include rows that disappear from the print.
+        if (filter != null && orderModel?.RecordSelectionFormula == null && selection == null &&
+            !layout.Scripts.Any(s => s.Kind == "Saved data selection" && PrintScripts.Written(s.Text) != null))
+        {
+            var counters = fields.Where(f => f.Reading && f.Check.Variables.Any(v => v.Scope != 2 && v.Assigned && !v.Own)).ToArray();
+            if (counters.Length != 0)
+            {
+                var checks = PrintGroupSelection.Dependencies(new(filter), layout.Formulas, layout.Functions).ToArray();
+                // A selection that reads the counter itself needs it on every row.
+                if (checks[0].References.Any(r => r.Name.StartsWith('@')) && checks.All(c => c.Error == null &&
+                    !c.Identifiers.Contains("whilereadingrecords") && !PrintScripts.NeedsPrintContext(c)))
+                    countersBeforeSelection = counters.Select(f => f.Name).ToArray();
+            }
         }
         if (orderModel == null) return;
         PrintFieldNames.Choose(orderModel);
@@ -238,9 +254,23 @@ internal sealed class ReadTimeFormulas
     // The layout from before the read pass, with the prompts.
     internal ReportLayout Source => source;
 
+    internal async Task WarnBeforeSelectionAsync(string rdl, DataTable rows, IDictionary? answers, List<string> warnings)
+    {
+        if (countersBeforeSelection.Length == 0 || rows.Rows.Count == 0) return;
+        var selected = await SelectionProbe.SelectedIndicesAsync(rdl, rows, answers);
+        if (selected == null || selected.Count == rows.Rows.Count) return;
+        foreach (string name in countersBeforeSelection)
+            warnings.Add($"@{name} ran before the record selection left out {rows.Rows.Count - selected.Count} of {rows.Rows.Count} records. Its value can include those records.");
+    }
+
+    // Each placement has its own links. Only the record filter belongs here.
+    // The saved data filter can use the counter after this pass.
+    internal string? OrderFor(SubreportObject placement) => orderRdl == null || orderModel?.RecordSelectionFormula == null
+        ? orderRdl : PrintSubreportParameters.RequireParentKeys(placement, orderRdl);
+
     internal async Task<(DataTable Rows, ReadPass Pass)> ChildRowsAsync(DataTable input,
         IReadOnlyDictionary<string, object?> parameters, IReadOnlySet<string> ranges, PrintClock clock, int instance, string rdl,
-        bool checkAnswers, IReadOnlyDictionary<string, bool>? linkedAnswers)
+        bool checkAnswers, IReadOnlyDictionary<string, bool>? linkedAnswers, string? childOrder, IDictionary bound)
     {
         if (fixedTables.TryGetValue(input, out var fixedPass))
         {
@@ -248,7 +278,7 @@ internal sealed class ReadTimeFormulas
             return (input, fixedPass);
         }
         var table = input.Copy();
-        var pass = await EvaluateAsync(table, parameters, ranges, null, clock, rdl, linkedAnswers);
+        var pass = await EvaluateAsync(table, parameters, ranges, null, clock, rdl, linkedAnswers, childOrder, bound);
         // A row can give the value of a formula itself, also no value. The records can be a copy with more column names.
         var origin = tables.Contains(input) ? input : tables.Count == 1 ? tables.Single() : null;
         foreach (var field in fields)
@@ -267,7 +297,7 @@ internal sealed class ReadTimeFormulas
 
     private async Task<ReadPass> EvaluateAsync(DataTable table, IReadOnlyDictionary<string, object?> supplied,
         IReadOnlySet<string> ranges, Dictionary<DataRow, JsonElement>? originals, PrintClock clock, string? printedRdl = null,
-        IReadOnlyDictionary<string, bool>? linkedAnswers = null)
+        IReadOnlyDictionary<string, bool>? linkedAnswers = null, string? childOrder = null, IDictionary? childAnswers = null)
     {
         var parameters = Parameters(source.Inputs, fields, supplied, ranges, linkedAnswers);
         var names = table.Columns.Cast<DataColumn>().Where(c => c.DataType != typeof(byte[]) && !types.ContainsKey(c.ColumnName))
@@ -275,17 +305,17 @@ internal sealed class ReadTimeFormulas
         var rows = table.Rows.Cast<DataRow>().ToArray();
         if (orderModel != null && rows.Length > 0)
         {
-            var bound = ParameterCoercion.Coerce(orderModel, supplied.Where(p => !ranges.Contains(p.Key)).ToDictionary(StringComparer.OrdinalIgnoreCase)).Values;
-            var ordered = await SelectionProbe.GroupRowsAsync(orderModel, orderRdl!, TableJoiner.QualifyColumns(orderModel, table), bound, []);
+            // The renderer already bound the child parameters. Coercing them again
+            // turns a missing parent key into a real zero, false or empty string.
+            var bound = childAnswers ?? ParameterCoercion.Coerce(orderModel, supplied.Where(p => !ranges.Contains(p.Key)).ToDictionary(StringComparer.OrdinalIgnoreCase)).Values;
+            var ordered = await SelectionProbe.GroupRowsAsync(orderModel, childOrder ?? orderRdl!, TableJoiner.QualifyColumns(orderModel, table), bound, []);
             rows = rows.Zip(ordered).Where(pair => pair.Second != null).OrderBy(pair => pair.Second!.RecordNumber).Select(pair => pair.First).ToArray();
         }
         // The converted subreport selects its own records: the links and prompts of this placement have their values there.
         if (selection == null || printedRdl == null) rows = Selected(rows, names, supplied, ranges, clock);
         else
         {
-            var answers = new Hashtable(StringComparer.OrdinalIgnoreCase);
-            foreach (var parameter in definition.Fields.OfType<ParameterField>()) answers[RdlConverter.ParameterRdlName(parameter)] = ranges.Contains(parameter.Name) ? null : supplied.GetValueOrDefault(parameter.Name);
-            if (await SelectionProbe.SelectedIndicesAsync(printedRdl, table, answers) is { } kept)
+            if (await SelectionProbe.SelectedIndicesAsync(printedRdl, table, childAnswers) is { } kept)
                 rows = rows.Where(row => kept.Contains(table.Rows.IndexOf(row))).ToArray();
         }
         var initialResults = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);

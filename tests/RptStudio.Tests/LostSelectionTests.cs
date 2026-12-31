@@ -379,9 +379,9 @@ public sealed class LostSelectionTests
         child = Open(child.InsertControl(new("", footer, "Field", "Total", new(0, 0, 2000, 240)) { Binding = "@Total", BindingKind = "Formula" }));
         var doc = Inside(child, "lead", TableColumnType.Text);
         doc = Open(doc.SetSubreportLinks([new(doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Lines").Id, "Town", "lead.id", "Add")]));
-        var (text, _) = await Print(doc, new { rows = new[] { "Oslo", null, "Bergen" }.Select(c => new Dictionary<string, object?> { ["lead.id"] = c }),
-            subreports = new { Lines = Sales }, subreportParameters = new { Lines = Answers } });
-        Assert.Equal("10 1 30 2 n2 n0 200 1 n1", text);
+        var (text, _) = await Print(doc, new { rows = new[] { "Oslo", null, "", "Bergen" }.Select(c => new Dictionary<string, object?> { ["lead.id"] = c }),
+            subreports = new { Lines = Sales.Append(Row("", 50)) }, subreportParameters = new { Lines = Answers } });
+        Assert.Equal("10 1 30 2 n2 n0 50 1 n1 200 1 n1", text);
     }
 
     // HasValue of a link is true for the whole print. The read pass must not leave out a record that prints.
@@ -567,6 +567,31 @@ public sealed class LostSelectionTests
         (text, warnings) = await Print(Inside(doc), new { rows = new[] { new Dictionary<string, object> { ["main.id"] = 1 } }, subreports = new { Lines = Sales }, subreportParameters = new { Lines = Answers } });
         Assert.Equal(printed, text);
         Assert.Empty(warnings);
+    }
+
+    [Theory]
+    [InlineData("{@Net} > 9", "10 1 12 2 20 4", true)]
+    [InlineData("{sales.amount} > 9", "10 1 12 2 20 3", false)]
+    [InlineData("{@Net} > 0", "10 1 12 2 5 3 20 4", false)]
+    [InlineData("{@Count} < 3", "10 1 12 2", false)]
+    public async Task ACounterNamesRecordsReadBeforeAnIndependentFormulaFilter(string selection, string expected, bool warn)
+    {
+        var doc = Script(Plain.Value, "Net", "Number", "{sales.amount}");
+        doc = Script(doc, "Count", "Number", "WhileReadingRecords; NumberVar n; n := n + 1; n");
+        doc = Select(Place(doc, "Details", "Counter", "@Count", "Formula", 5000), selection);
+        object[] rows = [Row("A", 10), Row("B", 12), Row("C", 5), Row("D", 20)];
+        foreach (var (text, warnings) in new[]
+        {
+            await Print(doc, new { rows, parameters = Answers }),
+            await Print(Inside(doc), new { rows = new[] { new Dictionary<string, object> { ["main.id"] = 1 } },
+                subreports = new { Lines = rows }, subreportParameters = new { Lines = Answers } })
+        })
+        {
+            // Keep the existing timing until an independent print establishes the numbering.
+            Assert.Equal(expected, text);
+            if (warn) Assert.Contains("@Count ran before the record selection left out 1 of 4 records", Assert.Single(warnings));
+            else Assert.Empty(warnings);
+        }
     }
 
     // The main report prints a link to it. Its selection matters when someone opens it.
