@@ -72,9 +72,13 @@ internal static class PrintGroupStatistics
                 string column = formula ? source : source[(dot + 1)..];
                 // The definition names the field. A caption can still name another one, or, for a calculation that the
                 // parser does not know, keep the words before the field.
-                if (modelIndex >= 0 && modelIndex < objects.Count && objects[modelIndex] is FieldObject placed &&
-                    !placed.FieldName.TrimEnd().Equals(column, StringComparison.OrdinalIgnoreCase))
-                    objects[modelIndex] = Copy(placed, column, placed.SummaryFunction, placed.PercentageOfGroupLevel, placed.SuppressOverride);
+                if (modelIndex >= 0 && modelIndex < objects.Count && objects[modelIndex] is FieldObject placed)
+                {
+                    if (!placed.FieldName.TrimEnd().Equals(column, StringComparison.OrdinalIgnoreCase))
+                        objects[modelIndex] = placed = Copy(placed, column, placed.SummaryFunction, placed.PercentageOfGroupLevel, placed.SuppressOverride);
+                    if (formula && placed.Format.FormatString == null && obj.NumberPattern is { } pattern)
+                        placed.Format = placed.Format with { FormatString = pattern };
+                }
                 if (!formula)
                 {
                     string table = source[..dot];
@@ -148,7 +152,7 @@ internal static class PrintGroupStatistics
                         section.Objects[modelIndex] is not FieldObject original) continue;
                     int group = section.Type is SectionType.GroupHeader or SectionType.GroupFooter ? section.GroupLevel + 1 : 0;
                     string? problem = summary.Problem;
-                    if (problem == null && (summary.TwoFields || summary.ShareOf != null))
+                    if (problem == null && (summary.TwoFields || summary.ShareOf != null || summary.Source?.StartsWith('@') == true))
                     {
                         if (summary.Owner is int owner && owner != group) problem = "It is stored as the summary of another group.";
                         else if (summary.ShareOf is int share and > 0 && share >= group) problem = "It divides by the total of a group that does not enclose it.";

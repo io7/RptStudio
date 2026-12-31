@@ -425,6 +425,11 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 part.ReportFields.PrintedStatistic(statisticSlot) is { } statistic)
             {
                 display = display with { Detail = statisticSummary + Inputs(statistic), PrintedSummary = (statistic, modelIndex) };
+                // The parser does not recognize every summary caption, so it
+                // can miss the number format stored on a formula statistic.
+                if (statistic is { Problem: null, Source: ['@', ..], ShareOf: null } && obj.Format.FormatString == null &&
+                    part.ReportFields.SummaryType(statisticSlot) is byte result)
+                    display = display with { NumberPattern = NumberDisplay.Read(part.Records, control, result, part.Formulas, obj.Format)?.StoredPattern(obj.Format) };
                 if (part.ReportFields.SummarySource(statisticSlot) is { } qualified)
                     display = display with { PlacedSummary = (qualified, modelIndex) };
             }

@@ -43,7 +43,7 @@ public sealed class GroupPercentageTests
     // A summary as Crystal would store it, for those that RptStudio reads but does not write.
     private static byte[] Stored(byte[] bytes, int level, bool whole, string caption, byte operation, string field = "sales.amount",
         int? shareOf = null, (string Name, int Slot)? second = null, NativeDatabaseFields.StorageType? result = null,
-        NativeSummaryDefinition.Reference? summarized = null, int? owner = null)
+        NativeSummaryDefinition.Reference? summarized = null, int? owner = null, int parameter = 0)
     {
         bytes = Add(bytes, new(":g" + level, field, "DistinctCount", WholeReport: whole));
         return ReplaceContents(bytes, "", envelope =>
@@ -52,7 +52,7 @@ public sealed class GroupPercentageTests
             var records = TslvReader.ReadAll(payload);
             var stored = records.Last(r => r.Tag == 127);
             Assert.True(NativeDatabaseFields.Nested(stored.Data, 126, out var body));
-            var definition = NativeSummaryDefinition.Read(body)! with { Operation = operation, ShareOf = shareOf };
+            var definition = NativeSummaryDefinition.Read(body)! with { Operation = operation, ShareOf = shareOf, Parameter = parameter };
             if (second is var (name, slot)) definition = definition with { Secondary = new(name, 0, slot) };
             if (summarized != null) definition = definition with { Summarized = summarized };
             byte[] tail = owner is int number ? [0, 1, ..UInt16(number)] : stored.Data[^4..];
@@ -454,6 +454,67 @@ public sealed class GroupPercentageTests
             Assert.Empty(print.Warnings);
             Assert.Equal(expected, Numbers(PrintedReport.ReadPage(print.Pdf, 1).Text).Select(n => n.TrimEnd('%')));
         }
+    }
+
+    [Theory, InvariantCulture]
+    [InlineData("Median", 13, false, "5.00 11.00 21.00")]
+    [InlineData("Mode", 17, false, "5.00 11.00 21.00")]
+    [InlineData("Median", 13, true, "11.00")]
+    [InlineData("Mode", 17, true, "5.00")]
+    public async Task AStoredStatisticUsesTheNumericFormulaOfEachSelectedRow(string name, byte operation, bool whole, string expected)
+    {
+        byte[] formula = ReportDocument.Open(TwoLevels()).SetScript(new("", "Double", "Crystal", "Number", "{sales.amount} * 2 + 1"));
+        var payload = Payload(formula);
+        var reference = new NativeSummaryDefinition.Reference("@Double", 1,
+            NativeFieldPool.Locate(payload, TslvReader.ReadAll(payload))!.Count(NativeFieldPool.Formula) - 1);
+        byte[] saved = Stored(formula, 1, whole, name + " of @Double", operation, summarized: reference);
+        var print = await Print(saved, Rows(Sales.Where(s => s.Amount != null)));
+        Assert.Empty(print.Warnings);
+        string text = PrintedReport.ReadPage(print.Pdf, 1).Text;
+        Assert.DoesNotContain("@Double", text);
+        Assert.Equal(expected.Split(' '), Numbers(text));
+        // No matching field may be guessed from the caption alone.
+        var broken = Stored(formula, 1, whole, name + " of @Double", operation, summarized: reference with { Slot = 99 });
+        print = await Print(broken, Rows(Sales.Where(s => s.Amount != null)));
+        Assert.Contains("cannot find the formula", Assert.Single(print.Warnings));
+        Assert.Empty(Numbers(PrintedReport.ReadPage(print.Pdf, 1).Text));
+    }
+
+    [Theory, InvariantCulture]
+    [InlineData("PopVar", 7, 0, 9)]
+    [InlineData("PopStdDev", 8, 0, 3)]
+    [InlineData("Pth percentile", 14, 50, 8)]
+    [InlineData("Nth largest", 15, 2, 11)]
+    [InlineData("Nth smallest", 16, 2, 5)]
+    [InlineData("Nth most frequent", 18, 2, 11)]
+    public async Task AStatisticUsesTheStoredOperationAndRankOnFormulaValues(string caption, byte operation, int parameter, int expected)
+    {
+        byte[] formula = ReportDocument.Open(TwoLevels()).SetScript(new("", "Double", "Crystal", "Number", "{sales.amount} * 2 + 1"));
+        var payload = Payload(formula);
+        var reference = new NativeSummaryDefinition.Reference("@Double", 1,
+            NativeFieldPool.Locate(payload, TslvReader.ReadAll(payload))!.Count(NativeFieldPool.Formula) - 1);
+        byte[] saved = Stored(formula, 1, true, caption + " of @Double", operation, summarized: reference, parameter: parameter);
+        // Three 5s and three 11s. For frequencies replace one 11 with 17 to avoid a tie.
+        var rows = Rows(new[] { 0, 0, 0, 4, 4, operation == 18 ? 2 : 4 }.Select(i => Sales[i]));
+        var print = await Print(saved, rows);
+        Assert.Empty(print.Warnings);
+        var number = Assert.Single(Numbers(PrintedReport.ReadPage(print.Pdf, 1).Text));
+        Assert.Equal(expected, decimal.Parse(number, CultureInfo.InvariantCulture));
+    }
+
+    [Theory, InvariantCulture]
+    [InlineData("String", "{sales.city}", "needs a numeric formula")]
+    [InlineData("Number", "{sales.amount}", "stored as the summary of another group")]
+    public async Task AnInvalidFormulaMedianNamesTheProblem(string type, string text, string reason)
+    {
+        byte[] formula = ReportDocument.Open(TwoLevels()).SetScript(new("", "Value", "Crystal", type, text));
+        var payload = Payload(formula);
+        var reference = new NativeSummaryDefinition.Reference("@Value", 1,
+            NativeFieldPool.Locate(payload, TslvReader.ReadAll(payload))!.Count(NativeFieldPool.Formula) - 1);
+        byte[] saved = Stored(formula, 1, false, "Median of @Value", 13, summarized: reference, owner: 1);
+        var print = await Print(saved, Rows(Sales));
+        Assert.Contains(reason, Assert.Single(print.Warnings));
+        Assert.Empty(Numbers(PrintedReport.ReadPage(print.Pdf, 1).Text));
     }
 
     [Fact, InvariantCulture]

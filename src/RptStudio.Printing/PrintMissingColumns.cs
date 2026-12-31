@@ -163,6 +163,7 @@ internal static partial class PrintMissingColumns
                     // A placement keeps the table name that the converted model drops.
                     if (item.PrintedSummary?.Definition.Second is { } second) Field(second, true);
                     if (item.PlacedSummary is { } summary) Field(summary.Source, true);
+                    else if (item.PrintedSummary?.Definition is { Source: { } source, Problem: null } && source.StartsWith('@')) Field(source, true);
                     else if (item.Kind is "Field" or "BLOB field" && item.PlacedSpecial == null) Field(item.Binding, false);
                     foreach (var rule in item.AppliedFormatRules) Formula(rule.Expression, false);
                     if (item.StoredSuppression is { } suppression) Formula(suppression, false);
