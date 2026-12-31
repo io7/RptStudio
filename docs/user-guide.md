@@ -126,7 +126,7 @@ The browser editor is for small changes. It has no print preview and no PDF expo
 
 These cases give a wrong or incomplete print without stopping it. Check for them before you rely on a report.
 
-- A formula that divides by zero stops the print and names the formula, and the subreport when it is in one. One kind can still print ∞ without a warning: a formula that reads a total, when it also reads the page count, or divides after a `Select`, a loop or a variable.
+- A division by zero normally stops the print and names the formula. In the main report body, a formula field that combines a total with the page count can use the final number of pages. Check the result for page bands and subreports. A formula that reads a total and divides after a `Select`, a loop or a variable can still print ∞ without a warning.
 - When no record is selected, a color, font, number format or **Display String** with a formula can keep its fixed setting, for example when the formula reads a summary or the position of the record. There is no warning. **Suppress** does read them then, if its formula has Crystal syntax.
 - A counter in a `WhileReadingRecords` formula can include rows left out by a formula filter or an unanswered prompt. For an independent formula filter, a warning names the counter and the number of excluded records when the preview can verify that count. Check the numbering against the original print.
 - A text that grows longer than a page is cut at the bottom of the page. With a database field in the page footer, a page with only the footer can follow it.
