@@ -221,7 +221,13 @@ public sealed class SummaryGroupTests
         PrintFieldNames.Choose(copy, report);
         var (_, children) = PrintFieldNames.ConvertReport(copy, () => RenderPrep.ConvertWithSubreports(copy, omitConnections: true));
         Assert.Equal(2, children.Count);
-        Assert.All(children.Values, rdl => Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(rdl, @"Sum\(Fields!amount\.Value, ""Group1""\)").Count));
+        // The displayed amount, divisor and check for a missing divisor all use the same group.
+        Assert.All(children.Values, rdl =>
+        {
+            var sums = System.Text.RegularExpressions.Regex.Matches(rdl, @"Sum\(Fields!amount\.Value[^)]*\)");
+            Assert.Equal(3, sums.Count);
+            Assert.All(sums, sum => Assert.Equal("Sum(Fields!amount.Value, \"Group1\")", sum.Value));
+        });
         Assert.Equal("Net_Area", placed.Report!.Groups.Single().FieldName);
     }
 

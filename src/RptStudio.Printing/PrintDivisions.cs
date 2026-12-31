@@ -46,6 +46,8 @@ internal sealed partial class PrintDivisions : IDisposable
         var separated = checks.Where(p => PrintedTotals.Is(layout, p.Key)).Select(p => p.Value).ToArray();
         var used = report.Fields.Select(f => f.Name.TrimStart('@', '?', '#')).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var conditions = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        // Checks for nested divisions are Boolean fields added after the layout was read.
+        var booleanFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var numbers = new WholeNumbers(layout);
         PrintFormulaCalls.Plan? calls = null;
         int next = 0;
@@ -123,8 +125,8 @@ internal sealed partial class PrintDivisions : IDisposable
             // a Count. Give the test the same comparison rules as the formula.
             var guard = new ReportFormula(text) { DefaultValuesForNulls = formulas[name].DefaultValuesForNulls };
             if (!ReportEngineFormulas.Knows(guard, numbers) &&
-                PrintEngineCalls.Write(guard, "Boolean", layout) is { } call)
-                return conditions[name] = call;
+                PrintEngineCalls.Write(guard, "Boolean", layout, booleanFields: booleanFields) is { } call)
+                return conditions[name] = PrintGroupOrders.Bind(report, call);
             // A null is 0 with default values for nulls.
             if (formulas[name].DefaultValuesForNulls && !report.ConvertDatabaseNulls) text = ReportEngineFormulas.WithZeros(text, false, layout.Inputs);
             text = PrintGroupOrders.Bind(report, ReportEngineFormulas.Write(text, layout.Inputs));
@@ -135,6 +137,7 @@ internal sealed partial class PrintDivisions : IDisposable
         {
             string name;
             do { name = "RptStudioDivision" + (++next).ToString(CultureInfo.InvariantCulture); } while (!used.Add(name));
+            if (type == "Boolean") booleanFields.Add("@" + name);
             var field = new FormulaField { Name = name, ResultType = type, FormulaText = text, DefaultValuesForNulls = formulas[source].DefaultValuesForNulls };
             report.Fields.Add(field);
             fields.Add((report, field));

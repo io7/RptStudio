@@ -156,6 +156,8 @@ public sealed class GroupOrderPrintTests
     // The report engine gets a second formula, which looks for the division. It has to read the same total.
     [Theory]
     [InlineData("Details", "100 / Sum({ledger.amount}, {ledger.region})")]
+    [InlineData("Details", "If Count({ledger.id}, {ledger.region}) > 0.5 Then 100 / Sum({ledger.amount}, {ledger.region}) Else 0")]
+    [InlineData("Group footer", "Select Count({ledger.id}, {ledger.region}) Case Is > 0.5: 100 / Sum({ledger.amount}, {ledger.region}) Default: 0")]
     [InlineData("Details", "WhilePrintingRecords; {ledger.amount} / Sum({ledger.amount}, {ledger.region})")]
     [InlineData("Group footer", "100 / Sum({ledger.amount}, {ledger.region})")]
     public async Task ADivisionByTheTotalOfANamedGroupReadsThatTotal(string section, string formula)
