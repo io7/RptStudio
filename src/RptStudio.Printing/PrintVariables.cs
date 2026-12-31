@@ -246,7 +246,8 @@ internal sealed partial class PrintVariables
 
     // One of these that fails leaves the print pass on its own. A formatting formula has its stored setting then.
     private static bool JoinsAlone(Formula formula) => formula is { CallError: null, Condition.Title.Length: > 0 } ||
-        JoinsSeparatedTotal(formula) || JoinsForCurrency(formula) || formula.CallError == null && (UsesVariableTotal(formula) || CarriesGlobal(formula.Check));
+        JoinsSeparatedTotal(formula) || JoinsForCurrency(formula) ||
+        formula.CallError == null && (UsesFinalPageCount(formula) || UsesVariableTotal(formula) || CarriesGlobal(formula.Check));
 
     internal static bool HasEvaluationTime(FormulaEngine.Check check) =>
         check.Identifiers.Any(id => id is "whilereadingrecords" or "beforereadingrecords" or "whileprintingrecords");
@@ -751,6 +752,9 @@ internal sealed partial class PrintVariables
                 ? doc.Descendants(ns + formula.Cell.Element).Where(b => (string?)b.Attribute("Name") == formula.Cell.Name)
                 : ValueCells();
             var positions = matches.ToArray();
+            // A statically hidden report header can be absent from the layout.
+            // Its page-count display must not disable calculations elsewhere.
+            if (positions.Length == 0 && independent && UsesFinalPageCount(formula) && !HasPrintedField(formula)) continue;
             if (positions.Length == 0 && formula.Condition == null && formula.Tab == null &&
                 formula.Check.Variables.Count > 0 && formula.Check.Variables.All(v => v.Scope == 1 && !v.Assigned))
             {

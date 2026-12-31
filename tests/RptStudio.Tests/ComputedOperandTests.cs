@@ -546,6 +546,22 @@ public sealed class ComputedOperandTests
     }
 
     [Fact, InvariantCulture]
+    public async Task ATotalWithPageCountInAnOmittedHeaderKeepsTheFootersPageCount()
+    {
+        var doc = Open(New.SetScript(new("", "Pages", "Crystal", "Number", "TotalPageCount")));
+        doc = Place(doc, "Report footer", "PagesField", "@Pages", "Formula", 1200);
+        doc = Formula(doc, "String", "\"Of \" & ToText({@Pages}, 0)", section: "Report header");
+        doc = Open(doc.SetObjectFormat(new(new("", Section: Section(doc, "Report header")), [new("SectionSuppress", "true")])));
+        var rows = Enumerable.Range(0, 80).SelectMany(_ => Rows()).ToArray();
+        var result = await PrintedReport.RenderAsync(doc.SaveDesign(new()), Data(null, rows));
+        Assert.Empty(result.Warnings);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        Assert.True(pdf.NumberOfPages > 1);
+        var words = pdf.GetPage(pdf.NumberOfPages).GetWords().Select(w => w.Text);
+        Assert.EndsWith($"{pdf.NumberOfPages}.00", string.Join(" ", words));
+    }
+
+    [Fact, InvariantCulture]
     public async Task ATotalWithPageCountHelperInAGrowingCaptionKeepsBothValues()
     {
         var doc = Open(New.SetScript(new("", "Pages", "Crystal", "Number", "TotalPageCount")));
