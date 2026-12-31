@@ -296,6 +296,10 @@ public sealed class ComputedOperandTests
     [InlineData("Select Sum({Crew.Units}) Case 1, 61 To 65: 3 Default: 4 / Sum({Crew.Low})", "3.00")]
     [InlineData("Select Sum({Crew.Units}) Case 60 To 62: 4 / Sum({Crew.Low}) Default: 3", "3.00")]
     [InlineData("Select Sum({Crew.Low}) Case 0: 3 Case Is >= 0: 4 / Sum({Crew.Low}) Default: 5", "3.00")]
+    [InlineData("Select Count({Crew.Key}) Case 5.6: 4 / Sum({Crew.Low}) Default: 3", "3.00")]
+    [InlineData("Select Count({Crew.Key}) Case Is < 6.4: 3 Default: 4 / Sum({Crew.Low})", "3.00")]
+    [InlineData("Select Count({Crew.Key}) Case 5.6: 3 Default: 4 / Sum({Crew.Low})", null)]
+    [InlineData("Select Count({Crew.Key}) Case Is < 6.4: 4 / Sum({Crew.Low}) Default: 3", null)]
     public async Task ASelectDividesOnlyInTheChosenCase(string formula, string? expected)
     {
         var doc = Formula(New, "Number", formula, section: "Report footer");

@@ -46,6 +46,7 @@ internal sealed partial class PrintDivisions : IDisposable
         var separated = checks.Where(p => PrintedTotals.Is(layout, p.Key)).Select(p => p.Value).ToArray();
         var used = report.Fields.Select(f => f.Name.TrimStart('@', '?', '#')).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var conditions = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        var numbers = new WholeNumbers(layout);
         PrintFormulaCalls.Plan? calls = null;
         int next = 0;
         foreach (var sites in placed)
@@ -117,10 +118,17 @@ internal sealed partial class PrintDivisions : IDisposable
                 found = true;
                 return "{@" + Add(match.Groups[1].Value, "Boolean", nested) + "}";
             });
+            if (!found) return null;
+            // The report engine rounds a fractional Case value when the subject is
+            // a Count. Give the test the same comparison rules as the formula.
+            var guard = new ReportFormula(text) { DefaultValuesForNulls = formulas[name].DefaultValuesForNulls };
+            if (!ReportEngineFormulas.Knows(guard, numbers) &&
+                PrintEngineCalls.Write(guard, "Boolean", layout) is { } call)
+                return conditions[name] = call;
             // A null is 0 with default values for nulls.
             if (formulas[name].DefaultValuesForNulls && !report.ConvertDatabaseNulls) text = ReportEngineFormulas.WithZeros(text, false, layout.Inputs);
             text = PrintGroupOrders.Bind(report, ReportEngineFormulas.Write(text, layout.Inputs));
-            return conditions[name] = found && ReportEngineFormulas.CanRead(text) ? text : null;
+            return conditions[name] = ReportEngineFormulas.CanRead(text) ? text : null;
         }
 
         string Add(string source, string type, string text)
