@@ -545,6 +545,23 @@ public sealed class ComputedOperandTests
         Assert.Equal("@Answer: " + Zero, error.Message);
     }
 
+    [Fact, InvariantCulture]
+    public async Task ATotalWithPageCountHelperInAGrowingCaptionKeepsBothValues()
+    {
+        var doc = Open(New.SetScript(new("", "Pages", "Crystal", "Number", "TotalPageCount")));
+        doc = Place(doc, "Report footer", "PagesField", "@Pages", "Formula", 1200);
+        doc = Formula(doc, "String", "\"Of \" & ToText({@Pages}, 0)", section: "Report footer");
+        int index = doc.Layout.Sections[Section(doc, "Report footer")].Objects.Single(o => o.Name == "AnswerField").FormatIndex!.Value;
+        doc = Open(doc.SetObjectFormat(new(new("", index), [new("CanGrow", "true")])));
+        var rows = Enumerable.Range(0, 80).SelectMany(_ => Rows()).ToArray();
+        var result = await PrintedReport.RenderAsync(doc.SaveDesign(new()), Data(null, rows));
+        Assert.Empty(result.Warnings);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        Assert.True(pdf.NumberOfPages > 1);
+        var words = pdf.GetPage(pdf.NumberOfPages).GetWords().Select(w => w.Text);
+        Assert.EndsWith($"{pdf.NumberOfPages}.00 Of {pdf.NumberOfPages}", string.Join(" ", words));
+    }
+
     [Theory, InvariantCulture]
     [InlineData(false)]
     [InlineData(true)]

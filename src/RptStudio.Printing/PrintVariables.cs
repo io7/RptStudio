@@ -234,7 +234,7 @@ internal sealed partial class PrintVariables
          formula.Check.References.Any(r => PrintedTotals.Is(formula.Scope.Layout, r.Name)));
 
     private static bool UsesFinalPageCount(Formula formula) => formula.Scope.Stem == "Report" &&
-        formula.Check.Identifiers.Any(id => id is "totalpagecount" or "pagenofm") && JoinsSeparatedTotal(formula);
+        formula.Check.Identifiers.Any(id => id is "totalpagecount" or "pagenofm");
 
     // The report engine calls the formula engine for this formula, so an amount has its currency there.
     private static bool HasCall(Formula formula) => formula.Scope.Definition.Fields.OfType<FormulaField>()
@@ -303,7 +303,7 @@ internal sealed partial class PrintVariables
             return $"{title}: {(reason.StartsWith($"@{formula.Name}: ", StringComparison.Ordinal) ? reason[(formula.Name.Length + 3)..] : reason).TrimEnd('.')}.{(property is "Suppress" or "SuppressDuplicate" or "DropShadow" ? " Print preview prints without this formula." : " Print preview uses the stored setting.")}";
         if (UsesVariableTotal(formula))
             return $"@{formula.Name}: print preview cannot supply the total to this formula. {reason}";
-        if (UsesFinalPageCount(formula))
+        if (UsesFinalPageCount(formula) && JoinsSeparatedTotal(formula))
             return $"@{formula.Name}: print preview cannot use the final page count with this total. {reason}";
         if (JoinsSeparatedTotal(formula) && !PrintedTotals.HoldsCurrency(formula.Scope.Layout, formula.Name))
             return $"@{formula.Name}: print preview cannot give this formula the printed neighbor. {reason}";
@@ -744,7 +744,8 @@ internal sealed partial class PrintVariables
             string name = formula.Name;
             bool independent = formula.Condition == null && formula.Tab == null && (FormulaDependencies.UsesRecord(formula.Check) ||
                 UsesFinalPageCount(formula) || NeedsBoundSelection(formula) || formula.Check.Identifiers.Contains("whileprintingrecords")) &&
-                formula.Check.Variables.Count == 0 && formula.Dependencies.Length == 0;
+                (formula.Check.Variables.Count == 0 || UsesFinalPageCount(formula) && formula.Check.Variables.All(v => v.Scope == 2)) &&
+                formula.Dependencies.Length == 0;
             bool repeated = formula.Condition == null && formula.Tab == null && repeatedNames.Contains(name);
             var matches = formula.Tab is { } tab ? cells.Where(b => (string?)b.Attribute("Name") == tab.Cell) : formula.Cell != null
                 ? doc.Descendants(ns + formula.Cell.Element).Where(b => (string?)b.Attribute("Name") == formula.Cell.Name)
