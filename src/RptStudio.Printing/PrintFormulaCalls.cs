@@ -28,9 +28,13 @@ internal sealed class PrintFormulaCalls(ReportLayout layout, IReadOnlySet<string
 
     // A placed formula explicitly assigned to the print pass can also be evaluated from another band, and so can one
     // that reads a neighbor or GroupNumber: the report engine takes the neighbor from the order of the data.
+    // A plain page count has the same final value everywhere. Reading it from
+    // a placed dataset column would give its provisional value of one.
     // Other placed formulas keep their existing read-time or ordered-value bindings.
     private static bool ExplicitPrintFormula(ReportLayout layout, string name) =>
-        layout.Formulas[name].Text.Contains("whileprintingrecords", StringComparison.OrdinalIgnoreCase) || PrintedTotals.FollowPrint(layout).Contains(name);
+        layout.Formulas[name].Text.Contains("whileprintingrecords", StringComparison.OrdinalIgnoreCase) ||
+        layout.Formulas[name].Text.Trim().Equals("TotalPageCount", StringComparison.OrdinalIgnoreCase) ||
+        PrintedTotals.FollowPrint(layout).Contains(name);
 
     internal static string? ValueSource(ReportObject obj) => obj switch
     {
