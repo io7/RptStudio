@@ -278,4 +278,5 @@ function main(args) {
   process.exitCode = failed ? 1 : 0;
 }
 
-main(process.argv.slice(2));
+module.exports = {readSource, checkPackage};
+if (require.main === module) main(process.argv.slice(2));

@@ -9,6 +9,7 @@ const {execFileSync, spawnSync} = require('node:child_process');
 // Small packages with the same structure as the real ones: a VS Code package with loose engine files, and a Visual
 // Studio package whose engine is a .NET single-file program. The workflows run the same script on the real packages.
 const script = path.resolve(__dirname, '../../../tools/check-package.cjs');
+const {checkRun, checkRecord, checkVersions} = require('../../../tools/release-pair.cjs');
 const parser = '1'.repeat(40);
 const other = 'f'.repeat(40);
 const formulas = Buffer.from('\0asm formulas'), savedRows = Buffer.from('\0asm saved rows');
@@ -333,4 +334,33 @@ test('does not start the build of a commit from before this check', t => {
   assert.equal(result.exit, 1, result.output);
   assert.match(result.output, /build\.cjs/);
   assert.equal(fs.existsSync(path.join(root, 'artifacts/built')), false);
+});
+
+test('acceptance binds the package to its successful main push, workflow and SHA', t => {
+  const {root, commit} = checkout(t);
+  const {readSource, checkPackage} = require(script);
+  const checked = checkPackage(path.basename(code), zip(codePackage(commit)), readSource(root));
+  const url = 'https://github.com/io7/RptStudio/actions/runs/56', workflow = 'VS Code editor';
+  const run = {url, workflowName:workflow, headSha:commit, databaseId:56, number:7, attempt:2,
+    headBranch:'main', event:'push', conclusion:'success'};
+  const build = {url, workflow, run:7, attempt:1, pullRequest:null};
+  const record = {...checked.record, build};
+  checkRun(run, commit, 'VS Code');
+  checkRecord(record, checked, run);
+  for (const change of [{event:'pull_request'}, {headBranch:'test'}, {conclusion:'failure'},
+    {workflowName:'Visual Studio editor'}, {headSha:other}, {databaseId:57}])
+    assert.throws(() => checkRun({...run, ...change}, commit, 'VS Code'));
+  for (const change of [{commit:other}, {sha256:'changed'}, {version:'0.4.0'}, {editor:'Visual Studio'}])
+    assert.throws(() => checkRecord({...record, ...change}, checked, run));
+  for (const change of [{url:url + '1'}, {run:8}, {attempt:3}, {pullRequest:{number:123}}])
+    assert.throws(() => checkRecord({...record, build:{...build, ...change}}, checked, run));
+  assert.throws(() => checkRecord(record, {...checked, problems:['Wrong assembly']}, run));
+});
+
+test('a rollback requires an earlier version, including across digit and minor boundaries', () => {
+  checkVersions('0.3.99', '0.3.100');
+  checkVersions('0.3.300', '0.4.0');
+  checkVersions('0.9.9', '1.0.0');
+  for (const invalid of ['0.3.300','0.4.0','0.3.301','0.3','0.3.1-dev'])
+    assert.throws(() => checkVersions(invalid, '0.3.300'));
 });

@@ -1,0 +1,53 @@
+name: Windows release acceptance
+on:
+  workflow_dispatch:
+    inputs:
+      rollback_sha:
+        description: Earlier main commit with a lower editor version and retained packages (40 lowercase hex digits)
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+jobs:
+  acceptance:
+    if: github.repository == 'io7/RptStudio' && github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Check both main package pairs against their source and original build records
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROLLBACK_SHA: ${{ inputs.rollback_sha }}
+        run: node tools/release-pair.cjs
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: src/RptStudio.VSCode
+      - run: node tools/get-legacy85-fixtures.cjs
+      - name: Reject incomplete updates and exchange an invoice on the previous version
+        shell: powershell
+        run: ./tools/Test-ReleaseInstall.ps1 -Stage failed-update
+      - name: Upgrade both editors and test invoice exchange, SQL refresh and saved reports
+        shell: powershell
+        run: ./tools/Test-ReleaseInstall.ps1 -Stage upgrade
+      - name: Roll back both editors and exchange an invoice again
+        shell: powershell
+        run: ./tools/Test-ReleaseInstall.ps1 -Stage rollback
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: RptStudio-Windows-acceptance
+          path: |
+            artifacts/release/previous/*.record.json
+            artifacts/release/current/*.record.json
+            artifacts/invoice-handoff
+          if-no-files-found: warn

@@ -21,7 +21,7 @@ async function withWorkbench(input, check, fixtures = []) {
   let child, browser;
   try {
     const executable = await downloadAndUnzipVSCode({version});
-    const profile = path.join(dir,'profile'), extensions = path.join(dir,'extensions');
+    const profile = path.join(dir,'profile'), extensions = process.env.RPTSTUDIO_TEST_EXTENSIONS || path.join(dir,'extensions');
     const workspace = path.join(dir, 'workspace');
     await fs.mkdir(workspace);
     const report = path.join(workspace,path.basename(input));
@@ -34,9 +34,11 @@ async function withWorkbench(input, check, fixtures = []) {
       'workbench.editor.enablePreview':false,'window.dialogStyle':'custom','files.simpleDialog.enable':true
     }));
     const common = ['--user-data-dir='+profile,'--extensions-dir='+extensions];
-    await runVSCodeCommand([...common,'--install-extension',path.join(root,'artifacts/rptstudio-vscode.vsix'),'--force'],
-      {version,reuseMachineInstall:true,spawn:{timeout:90000}});
-    console.log('Installed the report designer in the disposable profile.');
+    if (!process.env.RPTSTUDIO_TEST_EXTENSIONS) {
+      await runVSCodeCommand([...common,'--install-extension',path.join(root,'artifacts/rptstudio-vscode.vsix'),'--force'],
+        {version,reuseMachineInstall:true,spawn:{timeout:90000}});
+      console.log('Installed the report designer in the disposable profile.');
+    }
     const server = net.createServer(); await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
     const port = server.address().port; await new Promise(resolve=>server.close(resolve));
     child = spawn(executable,[...common,'--new-window','--disable-gpu','--proxy-server=http://127.0.0.1:9','--disable-workspace-trust','--force-disable-user-env','--skip-welcome','--skip-release-notes',
@@ -234,5 +236,5 @@ async function smoke(afterSave, fixtures = []) {
     }
   }, fixtures);
 }
-module.exports = {withWorkbench,until,smoke};
+module.exports = {withWorkbench,until,smoke,version};
 if (require.main===module) smoke().catch(err=>{console.error(err);process.exitCode=1;});
