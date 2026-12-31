@@ -255,13 +255,16 @@ internal sealed class ReadTimeFormulas
     // The layout from before the read pass, with the prompts.
     internal ReportLayout Source => source;
 
-    internal async Task WarnBeforeSelectionAsync(string rdl, DataTable rows, IDictionary? answers, List<string> warnings)
+    internal async Task WarnBeforeSelectionAsync(string rdl, DataTable rows, IDictionary? answers, List<string> warnings, bool linkedToParent = false)
     {
         if (countersBeforeSelection.Length == 0 || rows.Rows.Count == 0) return;
         var selected = await SelectionProbe.SelectedIndicesAsync(rdl, rows, answers);
         if (selected == null || selected.Count == rows.Rows.Count) return;
+        // The child table also contains other parents' rows. Its counts vary
+        // per opening and cannot say how many rows the formula alone rejected.
+        string omitted = linkedToParent ? "some" : $"{rows.Rows.Count - selected.Count} of {rows.Rows.Count}";
         foreach (string name in countersBeforeSelection)
-            warnings.Add($"@{name} ran before the record selection left out {rows.Rows.Count - selected.Count} of {rows.Rows.Count} records. Its value can include those records.");
+            warnings.Add($"@{name} ran before the record selection left out {omitted} records. Its value can include those records.");
     }
 
     // Each placement has its own links. Only the record filter belongs here.

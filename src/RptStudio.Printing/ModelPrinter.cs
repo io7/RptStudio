@@ -295,7 +295,8 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                     !string.IsNullOrWhiteSpace(child.GroupSelectionFormula) || totals != null || child.Groups.Any(g => g.TopN != null || RdlConverter.GroupsByRun(child, g))) && child.Fields.OfType<ParameterField>().Any())
                 {
                     linkedSelections[stem] = new(child, childRdl, subreportData[stem], childValues, printClock, childLayout, ordered, availableCells, readPass, message => RecordError(SubreportMessages.Add(prefix, message)),
-                        totals, warnings, cut, opening, childCounts, prefix, missing, indirect, childAnswers.GetValueOrDefault(placement), readPass?.OrderFor(placement));
+                        totals, warnings, cut, opening, childCounts, prefix, missing, indirect, childAnswers.GetValueOrDefault(placement),
+                        readPass?.OrderFor(placement), placement.Links.Count > 0);
                     continue;
                 }
                 PrintCrossTabFormats.Open(child, childLayout, readPass?.Source, childValues, prefix);

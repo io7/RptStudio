@@ -598,6 +598,20 @@ public sealed class LostSelectionTests
         }
     }
 
+    [Fact]
+    public async Task ALinkedCounterWarnsOnceForDifferentParentRowCounts()
+    {
+        var child = Parameter(Plain.Value, new() { Name = "Town", Type = "String" });
+        child = Script(child, "Net", "Number", "{sales.amount}");
+        child = Script(child, "Count", "Number", "WhileReadingRecords; NumberVar n; n := n + 1; n");
+        child = Select(Place(child, "Details", "Counter", "@Count", "Formula", 5000), "{sales.city} = {?Town} And {@Net} > 0");
+        var doc = Inside(child, "lead", TableColumnType.Text);
+        doc = Open(doc.SetSubreportLinks([new(doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Lines").Id, "Town", "lead.id", "Add")]));
+        var (_, warnings) = await Print(doc, new { rows = new[] { "Bergen", "Oslo" }.Select(c => new Dictionary<string, object> { ["lead.id"] = c }),
+            subreports = new { Lines = Sales }, subreportParameters = new { Lines = Answers } });
+        Assert.Contains("@Count ran before the record selection", Assert.Single(warnings));
+    }
+
     // The main report prints a link to it. Its selection matters when someone opens it.
     [Fact]
     public async Task AnOnDemandSubreportStopsNothing()
