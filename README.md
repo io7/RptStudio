@@ -405,6 +405,8 @@ dotnet test RptStudio.slnx -c Release --no-build
 
 The tests reopen saved files, compare the other compound-file streams, and check the bytes of untouched report records. They cover embedded reports with duplicate object names, field rebinding and geometry, independent cross-tab totals, monthly grouping, static text edits, opaque streams and repeat saves.
 
+For a release check, wait for both editor builds on `main` to pass. In GitHub Actions, run **Windows release acceptance** from `main`. Enter the full commit hash of an earlier `main` build with a lower version and both packages still available. The job checks the four downloads against their source and build records. On a disposable Windows machine it tests an incomplete update, a successful upgrade and a rollback. Both editors exchange an invoice at each stage. The upgraded pair also runs the SQL refresh and saved report checks. A truncated download tests rejection before installation. It does not simulate a power failure during installation.
+
 The component gallery exercises 16 chart families, pictures, an OLE presentation, a BLOB and a geographic map. Regenerate it with `dotnet run --file tools/Generate-ComponentGallery.cs -- tests/fixtures/ComponentGallery.rpt`. The installed VS Code tests also save fonts, reopen them, and check conditional visibility with both input rows from the product catalog.
 
 To rebuild the embedded formula interpreter, install the Rust 1.94.1 toolchain with the `wasm32-unknown-unknown` target, then run `bash tools/build-formulas.sh`. A regular .NET build uses the embedded copy.
