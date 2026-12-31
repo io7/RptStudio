@@ -108,6 +108,21 @@ public sealed class ChartAuthoringPrintTests
         return ReportDocument.Open(doc.InsertControl(Chart(doc, type, values)));
     }
 
+    [Fact]
+    public async Task ASectionBackgroundKeepsTheAxisOnTheEndsOfTheGridLines()
+    {
+        var doc = Placed("Bar", "Sales.Planned", "Sales.Actual");
+        byte[] shaded = doc.SetObjectFormat(new(new("", Section: Section(doc, "Details")), [new("SectionBackColor", "#E0E0E0")]));
+        foreach (var report in new[] { doc, ReportDocument.Open(shaded) })
+        {
+            var page = await Print(report, Rows());
+            var grid = page.Paths.First(p => p.IsStroked && Hex(p.StrokeColor) == Grid).GetBoundingRectangle()!.Value;
+            var axis = Assert.Single(page.Paths.Where(p => p.IsStroked && Hex(p.StrokeColor) == "#000000")
+                .Select(p => p.GetBoundingRectangle()!.Value), r => r.Width < 0.01 && r.Height > 20);
+            Assert.Equal(grid.Left, axis.Left, 2);
+        }
+    }
+
     // Two tables have an Amount column. The report's dataset names the first table's; a chart of the
     // second table's Amount reads that table's column, or none, never the first table's.
     [Fact]

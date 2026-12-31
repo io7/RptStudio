@@ -57,6 +57,28 @@ public sealed class ChartTextPrintTests
         }
     }
 
+    [SavedOrdersTest, InvariantCulture]
+    public async Task ABoxOutsideTheChartDoesNotMoveItsVerticalAxis()
+    {
+        var original = await PrintedReport.RenderAsync(Orders(), default, useSavedRows: true);
+        using var data = JsonDocument.Parse(original.RefreshedData!);
+        var rows = JsonSerializer.SerializeToElement(new { rows = data.RootElement.GetProperty("rows") });
+        var doc = ReportDocument.Open(Orders());
+        int header = doc.Layout.Sections.ToList().FindIndex(s => s.Objects.Any(o => o.Chart != null));
+        byte[] boxed = doc.InsertControl(new("", header, "Box", "Marker", new(0, 40, 600, 160)));
+        var before = await PrintedReport.RenderAsync(Orders(), rows);
+        var after = await PrintedReport.RenderAsync(boxed, rows);
+        Assert.Equal(Axis(before), Axis(after), 2);
+
+        static double Axis(PrintedReport print)
+        {
+            using var pdf = PdfDocument.Open(print.Pdf);
+            var strokes = pdf.GetPage(1).Paths.Where(p => p.IsStroked && p.LineWidth > 0.5)
+                .Select(p => p.GetBoundingRectangle()!.Value);
+            return Assert.Single(strokes, r => r.Width < 0.01 && r.Height is > 150 and < 160).Left;
+        }
+    }
+
     [SavedOrdersTest]
     public async Task MonthlyColumnsAndTheirLegendFollowTheStoredColors()
     {

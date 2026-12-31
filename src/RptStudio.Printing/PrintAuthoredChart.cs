@@ -461,7 +461,7 @@ internal static class PrintAuthoredChart
                     if (type.Style == 1 || alone) shapes.Draw("Rectangle", X(c) - 2, Y(a) - 2, 4, 4, shapes.Fill(color));
                 }
         }
-        shapes.Draw("Line", left, top, 0, bottom - top, Stroke(shapes, 0.75, "Black"));
+        shapes.VerticalAxis(left, top, right, bottom, 0.75);
         shapes.Draw("Line", left, Y(0), right - left, 0, Stroke(shapes, 0.75, "Black"));
     }
 
