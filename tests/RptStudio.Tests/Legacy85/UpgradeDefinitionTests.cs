@@ -142,6 +142,17 @@ public sealed class UpgradeDefinitionTests
         Assert.Equal(["7 20", "10 55", "42 88", expected], Lines(await PrintedReport.RenderAsync(upgrade.Bytes, Orders))[^4..]);
     }
 
+    [Fact, InvariantCulture]
+    public async Task AConvertedMedianUsesTheGrossFormulaAfterRecordSelection()
+    {
+        // Three selected amounts give 25, 68.75 and 110. The fourth would change the median.
+        var writer = new LegacyArchiveWriter { SumGross = true };
+        var upgrade = LegacyConverter.Convert(Archive(writer, ("summary operation", 13)), LegacyConvertMode.Upgrade, Stamp);
+        Assert.Empty(upgrade.Losses);
+        var print = await PrintedReport.RenderAsync(upgrade.Bytes, Orders);
+        Assert.Equal("68.75", Lines(print)[^1]);
+    }
+
     // The 8.5 grammar reads one field and no N for a summary, and no stored example shows where
     // the rest is kept. Writing the calculation without it printed a value Crystal would not.
     [Theory]
@@ -152,6 +163,7 @@ public sealed class UpgradeDefinitionTests
     [InlineData(15, "N")]
     [InlineData(16, "N")]
     [InlineData(18, "N")]
+    [InlineData(19, "percentage base")]
     public async Task ASummaryWithAnUnreadInputIsLeftOutAndNamedBeforeSaving(ushort operation, string missing)
     {
         var writer = new LegacyArchiveWriter { SumGross = true, SummaryTarget = "amount" };
@@ -173,6 +185,24 @@ public sealed class UpgradeDefinitionTests
         Assert.Empty(Links(upgrade.Bytes));
         Assert.Equal(["Open orders", "Customer Price", "7 20", "10 55", "42 88"],
             Lines(await PrintedReport.RenderAsync(upgrade.Bytes, Orders)));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void ASortOnAKeptSummaryKeepsItsReferenceAndNamesTheUnverifiedOrder(ushort direction)
+    {
+        var writer = new LegacyArchiveWriter { SumGross = true, SummaryTarget = "amount", SortField = "grossSum" };
+        var archive = Archive(writer, ("sort order", direction));
+        var upgrade = LegacyConverter.Convert(archive, LegacyConvertMode.Upgrade, Stamp);
+        var loss = Assert.Single(upgrade.Losses, l => l.Kind == "GroupSort");
+        Assert.Contains("Sum of Orders.Amount", loss.Message);
+        Assert.Single(Records(upgrade.Bytes), r => r.Tag == 127);
+        var sort = Assert.Single(Records(upgrade.Bytes), r => r.Tag == 41);
+        Assert.Equal(direction, sort.Data[^1]);
+        var display = LegacyConverter.Convert(archive, LegacyConvertMode.Display, Stamp);
+        Assert.Empty(display.Losses);
+        Assert.Contains(display.Notices, n => n.Kind == "GroupSort" && n.Message == loss.Message);
     }
 
     // A sort, a group selection, a text object and a format setting can each use a summary
