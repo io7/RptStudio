@@ -296,6 +296,12 @@ internal sealed partial class PrintNullGuards
         if (Reference(node) is { } name) return known.Contains(name) || !CanBeNull(name) ? null : Test(name, $"IsNull({script.Text(node)})", known);
         switch (node.Term.Name)
         {
+            // An empty Sum has no value. In a division the engine coerces it to
+            // zero and prints infinity. Test it on the same branch as the division.
+            case CrystalFormulaGrammar.ExprRule when Operator(node) == "/" &&
+                Unwrap(children[2]) is { Term.Name: CrystalFormulaGrammar.FuncCallRule } divisor &&
+                divisor.ChildNodes[0].FindTokenAndGetText().Equals("Sum", StringComparison.OrdinalIgnoreCase):
+                return Either(Reaches(script, children[0], known), $"IsNull({script.Text(divisor)})");
             case CrystalFormulaGrammar.FuncCallRule when ReadNoValue.Contains(children[0].FindTokenAndGetText()):
                 return null;
             case CrystalFormulaGrammar.FuncCallRule when Lazy(children) is { } arguments:

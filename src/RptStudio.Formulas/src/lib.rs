@@ -2604,6 +2604,41 @@ mod operation_tests {
         assert_eq!(record("30 % 40", false, true), json!({"value": 75.0}));
     }
 
+    #[test]
+    fn select_cases_guard_the_same_rows_as_the_formula() {
+        for text in [
+            "Select {t.a} Case 1, 3: 1 / {t.b} Default: 0",
+            "Select {t.a} Case 1, 3, 4: 1 / {t.b} Default: 0",
+            "Select {t.a} Case 1: 0 Case 1 To 3: 1 / {t.b} Default: 0",
+            "Select {t.a} Case (1 + 1) To (1 + 2): 1 / {t.b} Default: 0",
+            "Select {t.a} Case Is <= 1: 0 Case Is = 3: 1 / {t.b} Default: 0",
+            "Select {t.a} Case Is < 2: 0 Case Is >= 4: 0 Default: 1 / {t.b}",
+            "Select {t.a} Case 2: 1 / {t.b}",
+            "Select {t.a} Case 1: 0 Case 2, 3 To 4: 1 / {t.b} Default: 0",
+            "Select {t.a} Case 1: 1 / {t.b} Case 2: 0 Default: 1 / {t.b}",
+            "Select ({t.a} + 1) Case 2: 0 Case Is <> 3: 1 / {t.b} Default: 0",
+            "Select {t.a} Case 2: (Select {t.b} Case 0: 1 / {t.b} Default: 2) Default: 0",
+            "If {t.a} In 1 To 2 Then 1 / {t.b} Else 0",
+        ] {
+            let request = json!({
+                "rows": [], "definitions": {}, "rules": [], "reportDate": "2026-01-01",
+                "preferInputs": false, "types": {"t.a": 6, "t.b": 6},
+                "checks": [{"text": text, "basic": false}],
+            });
+            let answer = preview(request.to_string().as_bytes()).unwrap();
+            let guard = answer["checks"][0]["zeroDivision"].as_str().unwrap();
+            for a in [None, Some(0), Some(1), Some(2), Some(3), Some(4)] {
+                for b in [0, 1] {
+                    let row = json!({"t.a": a, "t.b": b});
+                    let result = over(&row, text, false, false);
+                    let failed = result["error"] == "Division by zero.";
+                    assert!(failed || result["error"].is_null(), "{text}: {result}");
+                    assert_eq!(over(&row, guard, false, false), json!({"value": failed}), "{row} {text} -> {guard}");
+                }
+            }
+        }
+    }
+
     // The condition reaches a division only where the formula does.
     #[test]
     fn the_division_condition_follows_the_branches() {
@@ -2626,7 +2661,8 @@ mod operation_tests {
             ("If ({t.a} > 0) Or ({t.b} = \"\") Then 1 / {t.a}", false, json!(format!("(Not IsNull({{t.a}}) And ((({{t.a}} > 0) Or ({{t.b}} = \"\")) And {}))", zero("{t.a}")))),
             ("1 / ((Sum({t.a}) - 1) * (2))", false, json!("(Not IsNull((Sum({t.a}) - 1) * (2)) And ((Sum({t.a}) - 1) * (2)) = 0)")),
             ("Previous({t.b}) / {t.a}", false, Json::Null),
-            ("Select {t.a} Case 1: 1 / {t.a} Default: 0", false, Json::Null),
+            ("Select {t.a} Case 1: 1 / {t.a} Default: 0", false, json!(format!("(Not IsNull({{t.a}}) And ((({{t.a}}) = (1)) And {}))", zero("{t.a}")))),
+            ("Select Case {t.a}\nCase 1\n Formula = 1 / {t.a}\nEnd Select", true, Json::Null),
             // The report engine has no value for the word Formula.
             ("Formula = {t.a}\nFormula = 1 / Formula", true, Json::Null),
             ("Formula = {t.a}\nIf Formula > 5 Then Formula = 1 / {t.a}", true, Json::Null),

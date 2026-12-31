@@ -7,34 +7,70 @@ use rpt_formula::{Node, NodeKind, RefKind, TokenKind, op, tokenize};
 // infinity sign or as nothing. Write a Crystal condition that holds when the formula reaches such a
 // division, so that the print can name it. None: the formula has no division or cannot be followed.
 pub(super) fn reached(ast: &Node, formula: &Formula, offsets: &basic::Offsets) -> Option<String> {
+    // Basic Select Case statements use the converter's existing restatement.
+    let mut cases = Vec::new();
+    for token in tokenize(&formula.text, super::syntax(formula)) {
+        if formula.basic && token.text.eq_ignore_ascii_case("select") {
+            return None;
+        }
+        if token.text.eq_ignore_ascii_case("case") {
+            cases.push(token.start);
+        }
+    }
     let source = Source {
         text: &formula.text,
         offsets,
+        cases,
         basic: formula.basic,
         defaults: formula.default_values_for_nulls,
     };
-    // A Case test has no text of its own.
-    if tokenize(&formula.text, super::syntax(formula))
-        .iter()
-        .any(|t| t.text.eq_ignore_ascii_case("select"))
-    {
-        return None;
-    }
     source.condition(ast).filter(|c| !c.is_empty())
 }
 
 struct Source<'a> {
     text: &'a str,
     offsets: &'a basic::Offsets,
+    cases: Vec<usize>,
     basic: bool,
     // Null fields count as zero or as an empty text.
     defaults: bool,
 }
 
 impl Source<'_> {
+    // The parser lowers each Case to a comparison with a copy of the subject.
+    // The span between the operands can include every earlier Case and its result.
+    fn case_test(&self, code: u8, left: &Node, right: &Node) -> bool {
+        match code {
+            op::CASE_EQ | op::CASE_NE => true,
+            // A comma-separated list becomes an Or whose tests share their subject.
+            op::OR => left.span.start == right.span.start,
+            // Relational and range tests share the operators of ordinary expressions.
+            op::LT | op::LE | op::GT | op::GE | op::IN => {
+                let next = self.cases.partition_point(|&start| start < left.span.end);
+                self.cases
+                    .get(next)
+                    .is_some_and(|&start| start < right.span.start)
+            }
+            _ => false,
+        }
+    }
+
     // A Basic comment, a continued line or the value so far has no place in the condition. The text of a node leaves out
     // the brackets around it, also where they are around a part of it alone, as in (a) Or (b).
     fn text(&self, node: &Node) -> Option<String> {
+        if !self.cases.is_empty()
+            && !self.basic
+            && let NodeKind::Binary { op, left, right } = &node.kind
+            && self.case_test(*op, left, right)
+        {
+            let lhs = self.text(left)?;
+            let rhs = self.text(right)?;
+            return Some(if *op == op::IN {
+                format!("({lhs}) In {rhs}")
+            } else {
+                format!("({lhs}) {} ({rhs})", op::symbol(*op))
+            });
+        }
         let text = self
             .text
             .get(self.offsets.original(node.span.start)..self.offsets.original(node.span.end))

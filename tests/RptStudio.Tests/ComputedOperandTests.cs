@@ -275,6 +275,44 @@ public sealed class ComputedOperandTests
     }
 
     // Only a division that the formula reaches counts, and only one that prints.
+    [Theory, InvariantCulture]
+    [InlineData("Select Sum({Crew.Low}) Case 0: Sum({Crew.Units}) / Sum({Crew.Low}) Default: 7", null)]
+    [InlineData("Select Sum({Crew.Low}) Case 1: Sum({Crew.Units}) / Sum({Crew.Low}) Default: 7", "7.00")]
+    [InlineData("Select Sum({Crew.Units}) Case 2: 3 Case 63: 4 / Sum({Crew.Low}) Default: 7", null)]
+    [InlineData("Select Sum({Crew.Units}) Case 63: 3 Case 63: 4 / Sum({Crew.Low}) Default: 7", "3.00")]
+    [InlineData("Select Sum({Crew.Units}) Case 62: 3 Default: 4 / Sum({Crew.Low})", null)]
+    [InlineData("Select Sum({Crew.Units}) Case 1, 63: 3 Default: 4 / Sum({Crew.Low})", "3.00")]
+    [InlineData("Select Sum({Crew.Units}) Case 60 To 65: 3 Default: 4 / Sum({Crew.Low})", "3.00")]
+    [InlineData("Select Sum({Crew.Units}) Case Is > 50: 3 Default: 4 / Sum({Crew.Low})", "3.00")]
+    [InlineData("Select Sum({Crew.Units}) Case Is <> 60: 4 / Sum({Crew.Low}) Default: 3", null)]
+    [InlineData("Select Sum({Crew.Units}) Case Is <= 63: 4 / Sum({Crew.Low}) Default: 3", null)]
+    [InlineData("Select Sum({Crew.Units}) Case 1, 63, 78: 4 / Sum({Crew.Low}) Default: 3", null)]
+    [InlineData("Select Sum({Crew.Units}) Case (60 + 1) To (63 + 1): 4 / Sum({Crew.Low}) Default: 3", null)]
+    [InlineData("Select Sum({Crew.Units}) Case 63: 4 / Sum({Crew.Low})", null)]
+    [InlineData("Select Sum({Crew.Units}) Case 63: (Select Sum({Crew.Low}) Case 1: 4 / Sum({Crew.Low}) Default: 3) Default: 1", "3.00")]
+    [InlineData("Select Sum({Crew.Units}) Case 63: (Select Sum({Crew.Low}) Case 0: 4 / Sum({Crew.Low}) Default: 3) Default: 1", null)]
+    [InlineData("Select Sum({Crew.Units}) Case 63: Sum({Crew.Units}) / Count({Crew.Key}) Default: 4 / Sum({Crew.Low})", "10.50")]
+    [InlineData("Select Sum({Crew.Units}) Case 1, 61 To 65: 4 / Sum({Crew.Low}) Default: 3", null)]
+    [InlineData("Select Sum({Crew.Units}) Case 1, 61 To 65: 3 Default: 4 / Sum({Crew.Low})", "3.00")]
+    [InlineData("Select Sum({Crew.Units}) Case 60 To 62: 4 / Sum({Crew.Low}) Default: 3", "3.00")]
+    [InlineData("Select Sum({Crew.Low}) Case 0: 3 Case Is >= 0: 4 / Sum({Crew.Low}) Default: 5", "3.00")]
+    [InlineData("Select Count({Crew.Key}) Case 5.6: 4 / Sum({Crew.Low}) Default: 3", "3.00")]
+    [InlineData("Select Count({Crew.Key}) Case Is < 6.4: 3 Default: 4 / Sum({Crew.Low})", "3.00")]
+    [InlineData("Select Count({Crew.Key}) Case 5.6: 3 Default: 4 / Sum({Crew.Low})", null)]
+    [InlineData("Select Count({Crew.Key}) Case Is < 6.4: 4 / Sum({Crew.Low}) Default: 3", null)]
+    public async Task ASelectDividesOnlyInTheChosenCase(string formula, string? expected)
+    {
+        var doc = Formula(New, "Number", formula, section: "Report footer");
+        if (expected == null)
+            Assert.Equal("@Answer: " + Zero, (await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(doc))).Message);
+        else
+        {
+            var result = await PrintAsync(doc);
+            Assert.Empty(result.Warnings);
+            Assert.EndsWith("\n" + expected, result.Text);
+        }
+    }
+
     [Theory]
     [InlineData("If Sum({Crew.Low}) = 0 Then 0 Else Sum({Crew.Units}) / Sum({Crew.Low})", "0.00")]
     [InlineData("IIf(Sum({Crew.Low}) = 0, 7, Sum({Crew.Units}) / Sum({Crew.Low}))", "7.00")]
@@ -299,6 +337,12 @@ public sealed class ComputedOperandTests
     [InlineData("Sum({Crew.Units}) / Sum({Crew.Low})", "{@Margin} * 100", "@Answer: ")]
     [InlineData("Sum({Crew.Units}) / Sum({Crew.Low})", "If Sum({Crew.Low}) <> 1 Then {@Margin} Else 0", "@Answer: ")]
     [InlineData("Sum({Crew.Units}) / Sum({Crew.Low})", "If Sum({Crew.Low}) = 0 Then 0 Else {@Margin}", null)]
+    [InlineData("Sum({Crew.Units}) / Sum({Crew.Low})", "Select Sum({Crew.Low}) Case 0: {@Margin} Default: 0", "@Answer: ")]
+    [InlineData("Sum({Crew.Units}) / Sum({Crew.Low})", "Select Sum({Crew.Low}) Case 1: {@Margin} Default: 0", null)]
+    [InlineData("Sum({Crew.Units}) / Sum({Crew.Low})", "Select Count({Crew.Key}) Case Is <= 5.6: {@Margin} Default: 0", null)]
+    [InlineData("Sum({Crew.Units}) / Sum({Crew.Low})", "Select Count({Crew.Key}) Case 1, 5.6: {@Margin} Default: 0", null)]
+    [InlineData("Sum({Crew.Units}) / Sum({Crew.Low})", "Select Count({Crew.Key}) Case Is < 6.4: {@Margin} Default: 0", "@Answer: ")]
+    [InlineData("Sum({Crew.Units}) / Sum({Crew.Low})", "Select Count({Crew.Key}) Case 5.6: 0 Default: {@Margin}", "@Answer: ")]
     [InlineData("If Sum({Crew.Low}) = 0 Then 0 Else Sum({Crew.Units}) / Sum({Crew.Low})", "{@Margin} * 100", null)]
     [InlineData("{Crew.Units} / ({Crew.Low} - 1)", "{@Margin} * 100", "@Answer on row 3: ")]
     [InlineData("WhilePrintingRecords; 1 / (RecordNumber - 6)", "WhilePrintingRecords; {@Margin} * 2", "@Margin: ")]
@@ -450,11 +494,13 @@ public sealed class ComputedOperandTests
     }
 
     [Theory, InvariantCulture]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task ATotalWithPageCountSkipsAHiddenBand(bool label)
+    [InlineData(false, "Sum({Crew.Units}) / (TotalPageCount - 1)")]
+    [InlineData(true, "Sum({Crew.Units}) / (TotalPageCount - 1)")]
+    [InlineData(false, "Select Sum({Crew.Low}) Case 0: 4 / Sum({Crew.Low}) Default: 3")]
+    [InlineData(true, "Select Sum({Crew.Low}) Case 0: 4 / Sum({Crew.Low}) Default: 3")]
+    public async Task ATotalSkipsAHiddenBand(bool label, string formula)
     {
-        var doc = Formula(New, "Number", "Sum({Crew.Units}) / (TotalPageCount - 1)", section: "Report footer");
+        var doc = Formula(New, "Number", formula, section: "Report footer");
         int footer = Section(doc, "Report footer");
         if (label) doc = Open(doc.InsertControl(new("", footer, "Text", "Label", new(0, 0, 3000, 240), "Ends")));
         var hidden = Open(doc.SetObjectFormat(new(new("", Section: footer), [new("SectionSuppress", "true")])));
@@ -695,6 +741,23 @@ public sealed class ComputedOperandTests
         Assert.Equal("Record selection on row 2: " + Zero, error.Message);
     }
 
+    [Theory, InvariantCulture]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task ACountComparedWithAFractionKeepsItsValueAfterRenaming(bool collision, bool divides)
+    {
+        var doc = Open(New.InsertRunningTotal(new("", "Rows", "Crew.Key", "Count")));
+        if (collision) doc = Open(doc.SetScript(new("", "Rows", "Crystal", "Number", "{Crew.Low}")));
+        string formula = divides ? "Select {#Rows} Case 5.6: 3 Default: 4 / Sum({Crew.Low})"
+            : "Select {#Rows} Case 5.6: 4 / Sum({Crew.Low}) Default: 3";
+        var footer = Formula(doc, "Number", formula, section: "Report footer");
+        if (divides)
+            Assert.Equal("@Answer: Division by zero.", (await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(footer))).Message);
+        else Assert.EndsWith("\n3.00", (await PrintAsync(footer)).Text);
+    }
+
     // The running total Share is never zero. The formula Share is, on row 2.
     [Fact]
     public async Task ARunningTotalIsNotTheFormulaOfTheSameName()
@@ -761,13 +824,41 @@ public sealed class ComputedOperandTests
         Assert.Contains((await PrintAsync(doc)).Warnings, w => w.Contains(Zero, StringComparison.Ordinal));
     }
 
-    // No record supplies an amount, so only a division among constants fails.
+    [Theory]
+    [InlineData("4 / Count({Crew.Key})")]
+    [InlineData("If Count({Crew.Key}) = 0 Then 4 / Count({Crew.Key}) Else 3")]
+    [InlineData("Select Count({Crew.Key}) Case 0: 4 / Count({Crew.Key}) Default: 3")]
+    public async Task AnEmptyReportCanStillDivideByAZeroCount(string formula)
+    {
+        var doc = Formula(New, "Number", formula, section: "Report footer");
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(doc, rows: []));
+        Assert.Equal("@Answer: " + Zero, error.Message);
+    }
+
+    [Theory]
+    [InlineData("4 / Sum({Crew.Low})", "")]
+    [InlineData("If Count({Crew.Key}) = 0 Then 4 / Sum({Crew.Low}) Else 3", "")]
+    [InlineData("Select Count({Crew.Key}) Case 0: 4 / Sum({Crew.Low}) Default: 3", "")]
+    [InlineData("Select Count({Crew.Key}) Case 1: 4 / Sum({Crew.Low}) Default: 3", "3.00")]
+    [InlineData("Select Count({Crew.Key}) Case 1: 4 / Count({Crew.Key}) Default: 3", "3.00")]
+    [InlineData("If IsNull(Sum({Crew.Low})) Then 7 Else 4 / Sum({Crew.Low})", "7.00")]
+    public async Task AnEmptySumHasNoValueWhenUsedAsADivisor(string formula, string expected)
+    {
+        var doc = Formula(New, "Number", formula, section: "Report footer");
+        var result = await PrintAsync(doc, rows: []);
+        Assert.Empty(result.Warnings);
+        Assert.Equal(expected, result.Text);
+    }
+
+    // No record supplies an amount. A constant division still runs.
     [Fact]
-    public async Task AReportWithoutRecordsReportsOnlyAConstantDivision()
+    public async Task AReportWithoutRecordsHasNoAmountToDivideBy()
     {
         var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(Formula(New, "Number", "5 / (3 - 3)", section: "Report header"), rows: []));
         Assert.Equal("@Answer: " + Zero, error.Message);
-        foreach (string formula in new[] { "{Crew.Units} / {Crew.Low}", "Sum({Crew.Units}) / Sum({Crew.Low})" })
+        foreach (string formula in new[] { "{Crew.Units} / {Crew.Low}", "Sum({Crew.Units}) / Sum({Crew.Low})",
+            "Select Count({Crew.Key}) Case 0: 4 / Sum({Crew.Low}) Default: 3",
+            "Select Count({Crew.Key}) Case 1: 4 / Count({Crew.Key}) Default: 3" })
             Assert.DoesNotContain("∞", (await PrintAsync(Formula(New, "Number", formula, section: "Report footer"), rows: [])).Text);
     }
 

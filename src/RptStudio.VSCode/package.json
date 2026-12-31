@@ -2,7 +2,7 @@
   "name": "rptstudio",
   "displayName": "RptStudio",
   "description": "Open and edit Crystal Reports templates with the local .NET 10 report engine.",
-  "version": "0.3.301",
+  "version": "0.3.302",
   "publisher": "io7",
   "license": "MIT",
   "repository": {
@@ -83,7 +83,7 @@
   },
   "overrides": {
     "@vscode/vsce@4.1.1": {
-      "minimatch": "11.0.8"
+      "minimatch": "11.0.31"
     }
   }
 }

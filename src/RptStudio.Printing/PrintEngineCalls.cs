@@ -78,7 +78,8 @@ internal static partial class PrintEngineCalls
         type switch { "Float64" => 1, "Currency" => 2, "Boolean" => 3, "String" => 7, "DateTime" when check.ResultKind == 0 => 6, _ => check.ResultKind };
 
     /// <summary>The formula as a call, in the converter's syntax, or null for one that needs more than its values.</summary>
-    internal static string? Write(ReportFormula formula, string? type, ReportLayout layout, bool convertResult = false, bool selects = false)
+    internal static string? Write(ReportFormula formula, string? type, ReportLayout layout, bool convertResult = false, bool selects = false,
+        IReadOnlySet<string>? booleanFields = null)
     {
         if (layout.Inputs is not { } inputs) return null;
         var read = new List<(string Text, int Kind, bool Column)>();
@@ -145,7 +146,8 @@ internal static partial class PrintEngineCalls
             return $"{{{Name(at, IsText(source, kind) ? [at] : [])}}}";
         }
 
-        int Kind(string name) => name.StartsWith('@') && layout.Formulas.TryGetValue(name[1..], out var called) ? called.ResultKind : inputs.Types.GetValueOrDefault(name.ToLowerInvariant());
+        int Kind(string name) => booleanFields?.Contains(name) == true ? 3 :
+            name.StartsWith('@') && layout.Formulas.TryGetValue(name[1..], out var called) ? called.ResultKind : inputs.Types.GetValueOrDefault(name.ToLowerInvariant());
 
         string? OnField(string field)
         {

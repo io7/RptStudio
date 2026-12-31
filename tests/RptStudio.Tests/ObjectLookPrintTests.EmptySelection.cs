@@ -138,6 +138,18 @@ public sealed partial class ObjectLookPrintTests
         Assert.All(pdf.GetPage(1).Letters, l => Assert.Equal((1d, 0d, 0d), l.Color.ToRGBValues()));
     }
 
+    [Theory]
+    [InlineData("Select Count({Crew.Key}) Case Is < 6.4: 4 / Sum({Crew.Low}) Default: 3")]
+    [InlineData("If Count({Crew.Key}) < 6.4 Then 4 / Sum({Crew.Low}) Else 3")]
+    public async Task DatabaseNullConversionKeepsAnEmptySumDistinctFromAZeroTotal(string formula)
+    {
+        var doc = CrewReport.Formula(CrewReport.New, "Number", formula, section: "Report footer");
+        var file = ConvertDatabaseNulls(doc.SaveDesign(new()));
+        Assert.Empty((await CrewReport.PrintAsync(file, CrewReport.Data(rows: []))).Text);
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => CrewReport.PrintAsync(file, CrewReport.Data()));
+        Assert.Equal("@Answer: Division by zero.", error.Message);
+    }
+
     private static byte[] ConvertDatabaseNulls(byte[] file) =>
         NativeReportFixture.ReplaceContents(file, "", stored =>
         {
