@@ -123,7 +123,9 @@ internal sealed partial class PrintDivisions : IDisposable
             if (!found) return null;
             // The report engine rounds a fractional Case value when the subject is
             // a Count. Give the test the same comparison rules as the formula.
-            var guard = new ReportFormula(text) { DefaultValuesForNulls = formulas[name].DefaultValuesForNulls };
+            // Write handles the report's database-column setting separately.
+            // Only the formula's own option also converts a missing summary.
+            var guard = new ReportFormula(text) { DefaultValuesForNulls = layout.Formulas[name].DefaultValuesForNulls };
             if (!ReportEngineFormulas.Knows(guard, numbers) &&
                 PrintEngineCalls.Write(guard, "Boolean", layout, booleanFields: booleanFields) is { } call)
                 return conditions[name] = PrintGroupOrders.Bind(report, call);
