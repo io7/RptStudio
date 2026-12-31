@@ -143,6 +143,7 @@ internal static class PrintRecordFormulas
         var inText = PrintDivisions.InText(report, layout).ToLookup(p => "@" + p.Name, StringComparer.OrdinalIgnoreCase);
         var chartInputs = layout.Sections.SelectMany(s => s.Objects).SelectMany(o => o.Chart?.FormulaInputs ?? []);
         var selectedFields = gridKeys.Concat(groupKeys).Concat(report.SortFields.Select(sort => sort.FieldName)).Concat(chartInputs)
+            .Concat(FormulaStatistics(layout))
             .Concat(placed.SelectMany(group => group).Where(site => site.SummaryFunction != null).Select(site => site.FieldName))
             .Concat(PrintScripts.InText(report, layout).Where(f => f.Total).Select(f => f.Name))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -376,12 +377,18 @@ internal static class PrintRecordFormulas
         }
     }
 
+    // These summary functions are assigned only when the report is converted for printing.
+    private static IEnumerable<string> FormulaStatistics(ReportLayout layout) =>
+        layout.Sections.SelectMany(s => s.Objects).Select(o => o.PrintedSummary?.Definition)
+            .Where(s => s is { Source: ['@', ..], Problem: null, ShareOf: null }).Select(s => s!.Source!);
+
     /// <summary>The formulas that every selected record needs before a band prints: group and sort fields, and what a summary adds up.</summary>
     internal static IEnumerable<string> ReadForEveryRecord(ReportDefinition report, ReportLayout layout)
     {
         var objects = report.Sections.SelectMany(s => s.Objects).ToArray();
         var placed = objects.OfType<FieldObject>().ToArray();
         var direct = report.Groups.Select(g => g.FieldName).Concat(report.SortFields.Select(s => s.FieldName))
+            .Concat(FormulaStatistics(layout))
             .Concat(layout.Sections.SelectMany(s => s.Objects).SelectMany(o => o.Chart?.FormulaInputs ?? []))
             .Concat(placed.Where(site => site.SummaryFunction != null).Select(site => site.FieldName))
             .Concat(PrintScripts.InText(report, layout).Where(f => f.Total).Select(f => f.Name)).Where(f => f.StartsWith('@')).ToArray();

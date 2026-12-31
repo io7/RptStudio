@@ -114,7 +114,8 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
             if (sub?.RecordSelectionFormula is { } selection) sub.RecordSelectionFormula = PrintTimeFunctions.WithClock(selection, printClock);
         IReadOnlyList<string> orderWarnings = [.. PrintGroupOrders.ApplyFormulas(parsed.Report, layout, overrides, printClock), .. PrintTopN.KeepOriginalOrder(parsed.Report, layout, overrides)];
         Dictionary<ReportLayout, ReadTimeFormulas>? reading = null;
-        if (hasReadTime) (layout, reading) = await ReadTimeFormulas.PrepareAsync(parsed.Report, layout, overrides, originals!, printClock, rangeNames, linkedRecords);
+        if (hasReadTime) (layout, reading) = await ReadTimeFormulas.PrepareAsync(parsed.Report, layout, overrides, originals!, printClock, rangeNames,
+            linkedRecords, useSavedRows || applySavedSelection);
         // A formula that was calculated while the records were read is a column by now.
         string[] late = [.. PrintLateSelections.Warnings(parsed.Report, layout, useSavedRows || applySavedSelection)];
         var civilText = new Dictionary<Majorsilence.Crystal.Model.Objects.FieldObject, string>();

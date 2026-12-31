@@ -36,6 +36,11 @@ internal sealed class PrintChartShapes
         new XElement(ns + "BorderColor", new XElement(ns + "Default", "Black")),
         new XElement(ns + "BorderWidth", new XElement(ns + "Default", Points(size))));
 
+    // The axis sits on the ends of the grid lines. Use a frame edge so the
+    // half-stroke inset of a report's vertical line cannot move it.
+    internal void VerticalAxis(double left, double top, double right, double bottom, double weight) =>
+        Draw("Rectangle", left, top, right - left, bottom - top, Stroke(weight, "Left"));
+
     internal XElement Draw(string kind, double x, double y, double w, double h, XElement style, string? text = null)
     {
         string name;

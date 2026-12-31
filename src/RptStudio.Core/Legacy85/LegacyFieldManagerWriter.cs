@@ -378,6 +378,15 @@ internal sealed class LegacyFieldManagerWriter
             }
             if (!byId.TryGetValue(sort.Field, out var target))
                 throw new InvalidDataException("Sort field references an unknown field.");
+            if (target.Pool == GroupRanking.SummarySort)
+            {
+                // Keep the sort reference. A direction alone does not tell us whether
+                // the old report ranked all groups or kept only the first or last N.
+                string msg = $"Check the group order for '{target.Name}'. The copy keeps the sort reference, " +
+                    "but RptStudio cannot verify the order or any limit on the number of groups from the Crystal 8.5 file.";
+                if (mode == LegacyConvertMode.Upgrade) losses.Add(new("GroupSort", msg));
+                else notices.Add(new("GroupSort", msg));
+            }
             if (sort.Order > byte.MaxValue)
                 throw new InvalidDataException("Record sort order does not fit in a native byte.");
             byte dir = (byte)sort.Order;
@@ -427,6 +436,7 @@ internal sealed class LegacyFieldManagerWriter
         10 or 11 or 12 => "second field",
         14 => "percentile",
         15 or 16 or 18 => "N",
+        19 => "percentage base",
         _ => null
     };
 

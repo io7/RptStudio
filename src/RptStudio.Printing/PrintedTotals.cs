@@ -30,7 +30,7 @@ internal static partial class PrintedTotals
         ReportLayout Visit(ReportDefinition definition, ReportLayout scope)
         {
             if (separated.TryGetValue(definition, out var prior)) return prior;
-            var result = ForFormats(definition, SeparateOne(definition, scope, warnings));
+            var result = ForFormats(definition, SeparateOne(definition, scope, warnings, definition == report));
             var children = scope.Subreports.Select(child =>
             {
                 var nested = child.Layout;
@@ -45,7 +45,7 @@ internal static partial class PrintedTotals
         }
     }
 
-    private static ReportLayout SeparateOne(ReportDefinition report, ReportLayout layout, List<string> warnings)
+    private static ReportLayout SeparateOne(ReportDefinition report, ReportLayout layout, List<string> warnings, bool main)
     {
         // The quick scan also finds calls that are not summaries.
         if (!layout.Formulas.Values.Any(MayReadTotal) ||
@@ -66,7 +66,7 @@ internal static partial class PrintedTotals
         var totals = names.Select(name => (Name: name, Read: Read(name)))
             .Select(f => (f.Name, f.Read, Variable: f.Read.Any(UsesVariable), Neighbor: f.Read.Any(UsesNeighbor),
                 Amount: WritesAmount(f.Read) && Prints(f.Name)))
-            .Where(f => f.Variable || f.Neighbor || f.Amount)
+            .Where(f => f.Variable || f.Neighbor || f.Amount || main && f.Read.Any(UsesPageCount) && PrintsInBody(f.Name))
             .Select(f => (f.Name, f.Variable, f.Neighbor, f.Amount, Read: f.Read.Where(n => ReadsTotal(checks[n])).ToArray())).Where(f => f.Read.Length > 0).ToArray();
         if (totals.Length == 0) return layout;
 
@@ -90,6 +90,13 @@ internal static partial class PrintedTotals
         // A field, a caller or a format can bring a variable into the print pass.
         // Prepare its inputs here and leave the scheduling to PrintVariables.
         bool UsesNeighbor(string name) => checks[name].Adjacent.Count > 0 || checks[name].Identifiers.Contains("groupnumber");
+        // The page count in a body expression is provisional. Give the final
+        // print pass its total, so it can choose the branch and check the divisor.
+        bool UsesPageCount(string name) => checks[name].Identifiers.Any(id => id is "totalpagecount" or "pagenofm");
+        bool PrintsInBody(string name) => report.Sections.Where(s => s.Type is not (SectionType.PageHeader or SectionType.PageFooter) &&
+                (!s.Suppress || !string.IsNullOrWhiteSpace(s.SuppressFormula)))
+            .SelectMany(s => s.Objects).OfType<FieldObject>().Any(o => o.SummaryFunction == null &&
+                o.FieldName.Equals("@" + name, StringComparison.OrdinalIgnoreCase));
         bool UsesVariable(string name) => checks[name].Variables.Any(v => v.Scope is 0 or 1) &&
             !checks[name].Identifiers.Any(id => id is "whilereadingrecords" or "beforereadingrecords");
 

@@ -22,7 +22,8 @@ internal static class PrintGroupSelection
         long AvailableCells, ReadTimeFormulas? Reading = null, Action<string>? RecordError = null,
         PrintRunningTotals? RunningTotals = null, List<string>? Warnings = null, string? Cut = null,
         PrintRecordFormulas.Opening? Opening = null, PrintAllRecords? Counts = null, string Subreport = "", string? Missing = null,
-        IReadOnlyDictionary<string, string>? MissingInFormula = null, IReadOnlyDictionary<string, bool>? LinkedAnswers = null)
+        IReadOnlyDictionary<string, string>? MissingInFormula = null, IReadOnlyDictionary<string, bool>? LinkedAnswers = null, string? ReadOrder = null,
+        bool LinkedToParent = false)
     {
         internal async Task<DataTable> RowsAsync(Report instance, int invocation)
         {
@@ -62,8 +63,10 @@ internal static class PrintGroupSelection
                 if (Missing != null) throw new ArgumentException(Missing);
                 if (asked != null && unanswered.Count > 0) RequireLists(asked);
                 var (rows, pass) = Reading == null ? (Source, null) :
-                    await Reading.ChildRowsAsync(Source, native, kept, Clock, invocation, Rdl, MissingInFormula != null, LinkedAnswers).ConfigureAwait(false);
+                    await Reading.ChildRowsAsync(Source, native, kept, Clock, invocation, Rdl, MissingInFormula != null, LinkedAnswers, ReadOrder, bound).ConfigureAwait(false);
                 if (Opening != null) rows = Opening(Source, rows, native);
+                if (Reading != null && warnings != null)
+                    await Reading.WarnBeforeSelectionAsync(Rdl, rows, bound, warnings, LinkedToParent).ConfigureAwait(false);
                 if (MissingInFormula != null && rows.Rows.Count > 0 &&
                     (Warnings == null || !MissingInFormula.Values.All(message => Warnings.Contains(SubreportMessages.Add(Subreport, message)))) &&
                     await SelectionProbe.SelectedIndicesAsync(Rdl, rows, bound).ConfigureAwait(false) is { Count: 0 })

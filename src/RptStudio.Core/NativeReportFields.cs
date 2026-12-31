@@ -188,6 +188,8 @@ internal sealed class NativeReportFields
                 return new(summary.Operation, Problem: "RptStudio cannot find the field that it is stored for.");
             if (summary.ShareOf != null && summary.Hierarchical)
                 return new(summary.Operation, Problem: "RptStudio does not calculate a percentage of a hierarchical summary.");
+            if (summary.Hierarchical && summary.Operation is 7 or 8 or >= 10 and <= 18)
+                return new(summary.Operation, Problem: "RptStudio does not calculate this statistic for hierarchical groups.");
             if (summary.Operation is 10 or 11 or 12)
             {
                 if (summary.ShareOf != null) return new(summary.Operation, Problem: "RptStudio does not calculate a percentage of a summary of two fields.");
@@ -201,6 +203,17 @@ internal sealed class NativeReportFields
                 return summary.Operation is <= 6 or 9 || summary.Operation is 7 or 8 && field != null || ranked
                     ? new(summary.Operation, summary.Parameter, share)
                     : new(summary.Operation, Problem: "RptStudio calculates its percentage only from a number field of the database.");
+            if (summary.Operation is 7 or 8 or >= 13 and <= 18 && summary.Summarized.Pool == 1)
+            {
+                if (!IsFormula(summary.Summarized))
+                    return new(summary.Operation, Problem: "RptStudio cannot find the formula that it is stored for.");
+                if (FormulaType(pools[119].ElementAt(summary.Summarized.Slot)) is not (6 or 7))
+                    return new(summary.Operation, Problem: "RptStudio needs a numeric formula for this summary.");
+                return CrossTabCalculation.Find(summary.Operation) is { } statistic &&
+                    CrossTabStatistics.Supports(new("", statistic.Function) { Parameter = summary.Parameter })
+                    ? new(summary.Operation, summary.Parameter)
+                    : new(summary.Operation, Problem: "The stored rank or percentile is invalid.");
+            }
             return field != null && (summary.Operation is 7 or 8 || ranked) ? new(summary.Operation, summary.Parameter) : null;
         }
 

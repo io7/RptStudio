@@ -244,6 +244,8 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
         formats?.PlaceSuppress(mainRdl, subreportRdls);
         if (rootData != null) (mainRdl, counts) = await PrintAllRecords.PlanAsync(printModel, layout, formats?.HoldSuppress(mainRdl) ?? mainRdl, mainRdl, "Report", printedFooters);
         mainRdl = formats?.ReleaseSuppress(mainRdl, "Report") ?? mainRdl;
+        if (rootData != null && layout != null && reading?.GetValueOrDefault(layout) is { } mainRead)
+            await mainRead.WarnBeforeSelectionAsync(mainRdl, rootData, parms, warnings);
 
         var linkedSelections = new Dictionary<string, PrintGroupSelection.Linked>(StringComparer.Ordinal);
         var childTotalStems = new Dictionary<string, PrintRunningTotals>(StringComparer.Ordinal);
@@ -293,7 +295,8 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                     !string.IsNullOrWhiteSpace(child.GroupSelectionFormula) || totals != null || child.Groups.Any(g => g.TopN != null || RdlConverter.GroupsByRun(child, g))) && child.Fields.OfType<ParameterField>().Any())
                 {
                     linkedSelections[stem] = new(child, childRdl, subreportData[stem], childValues, printClock, childLayout, ordered, availableCells, readPass, message => RecordError(SubreportMessages.Add(prefix, message)),
-                        totals, warnings, cut, opening, childCounts, prefix, missing, indirect, childAnswers.GetValueOrDefault(placement));
+                        totals, warnings, cut, opening, childCounts, prefix, missing, indirect, childAnswers.GetValueOrDefault(placement),
+                        readPass?.OrderFor(placement), placement.Links.Count > 0);
                     continue;
                 }
                 PrintCrossTabFormats.Open(child, childLayout, readPass?.Source, childValues, prefix);

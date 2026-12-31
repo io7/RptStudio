@@ -425,6 +425,197 @@ public sealed class ComputedOperandTests
         Assert.EndsWith("\n7.00", (await PrintAsync(Formula(New, "Number",
             "If Log({Crew.Units}) <> 0 Then 7 Else 1 / Sum({Crew.Low})", section: "Report footer"))).Text);
 
+    [Theory]
+    [InlineData("Sum({Crew.Units}) / (TotalPageCount - 1)")]
+    [InlineData("If TotalPageCount = 1 Then Sum({Crew.Units}) / Sum({Crew.Low}) Else 7")]
+    public async Task ATotalDividedAfterPaginationReportsTheFailingFormula(string formula)
+    {
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(Formula(New, "Number", formula, section: "Report footer")));
+        Assert.Equal("@Answer: " + Zero, error.Message);
+    }
+
+    [Fact, InvariantCulture]
+    public async Task ATotalUsesTheFinalPageCountAndOnlyTheChosenBranch()
+    {
+        const string guarded = "If TotalPageCount > 1 Then Sum({Crew.Units}) / (TotalPageCount - 1) Else 7";
+        var doc = Formula(New, "Number", guarded, section: "Report footer");
+        Assert.EndsWith("\n7.00", (await PrintAsync(doc)).Text);
+        var rows = Enumerable.Range(0, 80).SelectMany(_ => Rows()).ToArray();
+        var printed = await PrintedReport.RenderAsync(doc.SaveDesign(new()), Data(null, rows));
+        Assert.Empty(printed.Warnings);
+        using var pdf = PdfDocument.Open(printed.Pdf);
+        Assert.True(pdf.NumberOfPages > 1);
+        string expected = (80m * 63m / (pdf.NumberOfPages - 1)).ToString("N2", System.Globalization.CultureInfo.InvariantCulture);
+        Assert.Contains(pdf.GetPage(pdf.NumberOfPages).GetWords(), word => word.Text == expected);
+    }
+
+    [Theory, InvariantCulture]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ATotalWithPageCountSkipsAHiddenBand(bool label)
+    {
+        var doc = Formula(New, "Number", "Sum({Crew.Units}) / (TotalPageCount - 1)", section: "Report footer");
+        int footer = Section(doc, "Report footer");
+        if (label) doc = Open(doc.InsertControl(new("", footer, "Text", "Label", new(0, 0, 3000, 240), "Ends")));
+        var hidden = Open(doc.SetObjectFormat(new(new("", Section: footer), [new("SectionSuppress", "true")])));
+        var result = await PrintAsync(hidden);
+        Assert.Equal((await PrintAsync(New)).Text, result.Text);
+        Assert.Empty(result.Warnings);
+        int index = doc.Layout.Sections[footer].Objects.Single(o => o.Name == "AnswerField").FormatIndex!.Value;
+        var suppressed = Open(doc.SetObjectFormat(new(new("", index), [new("Suppress", "true")])));
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(suppressed));
+        Assert.Equal("@Answer: " + Zero, error.Message);
+    }
+
+    [Fact, InvariantCulture]
+    public async Task ATotalWithPageCountInAGrowingFieldCanUseALocalVariable()
+    {
+        var doc = Formula(New, "Number", "Local NumberVar p := TotalPageCount; Sum({Crew.Units}) / p", section: "Report footer");
+        int index = doc.Layout.Sections[Section(doc, "Report footer")].Objects.Single().FormatIndex!.Value;
+        var growing = Open(doc.SetObjectFormat(new(new("", index), [new("CanGrow", "true")])));
+        var (text, warnings) = await PrintAsync(growing);
+        Assert.Empty(warnings);
+        Assert.EndsWith("63.00", text);
+    }
+
+    [Theory, InvariantCulture]
+    [InlineData("Details")]
+    [InlineData("Report footer")]
+    public async Task ATotalWithPageCountHiddenBesideAVisibleLabelNeedsNoWarning(string section)
+    {
+        var doc = Formula(New, "Number", "Sum({Crew.Units}) / TotalPageCount", section: section);
+        int band = Section(doc, section);
+        doc = Open(doc.InsertControl(new("", band, "Text", "Label", new(0, 0, 3000, 240), "Ends")));
+        int index = doc.Layout.Sections[band].Objects.Single(o => o.Name == "AnswerField").FormatIndex!.Value;
+        var hidden = Open(doc.SetObjectFormat(new(new("", index), [new("Suppress", "true")])));
+        var (text, warnings) = await PrintAsync(hidden);
+        Assert.Empty(warnings);
+        Assert.Contains("Ends", text);
+        Assert.DoesNotContain("63.00", text);
+    }
+
+    [Fact, InvariantCulture]
+    public async Task ATotalWithPageCountInAGrowingFieldStillChecksItsDivisor()
+    {
+        var doc = Formula(New, "Number", "Sum({Crew.Units}) / (TotalPageCount - 1)", section: "Report footer");
+        int index = doc.Layout.Sections[Section(doc, "Report footer")].Objects.Single().FormatIndex!.Value;
+        var growing = Open(doc.SetObjectFormat(new(new("", index), [new("CanGrow", "true")])));
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(growing));
+        Assert.Equal("@Answer: " + Zero, error.Message);
+    }
+
+    [Theory, InvariantCulture]
+    [InlineData("Report header")]
+    [InlineData("Details")]
+    public async Task ATotalWithPageCountInAnOmittedSectionNeedsNoPlacement(string section)
+    {
+        var doc = Formula(New, "Number", "Sum({Crew.Units}) / (TotalPageCount - 1)", section: section);
+        var hidden = Open(doc.SetObjectFormat(new(new("", Section: Section(doc, section)), [new("SectionSuppress", "true")])));
+        var (text, warnings) = await PrintAsync(hidden);
+        Assert.Empty(warnings);
+        Assert.DoesNotContain("∞", text);
+    }
+
+    [Fact, InvariantCulture]
+    public async Task ATotalWithPageCountInAGrowingTextFieldKeepsItsValue()
+    {
+        var doc = Formula(New, "String", "\"Total \" & ToText(Sum({Crew.Units}), 2) & \" (\" & PageNofM & \")\"", section: "Report footer");
+        int index = doc.Layout.Sections[Section(doc, "Report footer")].Objects.Single().FormatIndex!.Value;
+        var growing = Open(doc.SetObjectFormat(new(new("", index), [new("CanGrow", "true")])));
+        var (text, warnings) = await PrintAsync(growing);
+        Assert.Empty(warnings);
+        Assert.Contains("Total 63.00", text);
+    }
+
+    [Fact, InvariantCulture]
+    public async Task ATotalWithPageCountHandlesAnEmptyInput()
+    {
+        var doc = Formula(New, "Number", "If Count({Crew.Units}) = 0 Then 7 Else Sum({Crew.Units}) / (TotalPageCount - 1)", section: "Report footer");
+        var (text, warnings) = await PrintAsync(doc, rows: []);
+        Assert.Empty(warnings);
+        Assert.Equal("7.00", text);
+    }
+
+    [Fact, InvariantCulture]
+    public async Task ATotalWithPageCountReadsAHelper()
+    {
+        var start = Open(New.SetScript(new("", "AllUnits", "Crystal", "Number", "Sum({Crew.Units})")));
+        var doc = Formula(start, "Number", "{@AllUnits} / (TotalPageCount - 1)", section: "Report footer");
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(doc));
+        Assert.Equal("@Answer: " + Zero, error.Message);
+    }
+
+    [Fact, InvariantCulture]
+    public async Task ATotalWithPageCountInAnOmittedHeaderKeepsTheFootersPageCount()
+    {
+        var doc = Open(New.SetScript(new("", "Pages", "Crystal", "Number", "TotalPageCount")));
+        doc = Place(doc, "Report footer", "PagesField", "@Pages", "Formula", 1200);
+        doc = Formula(doc, "String", "\"Of \" & ToText({@Pages}, 0)", section: "Report header");
+        doc = Open(doc.SetObjectFormat(new(new("", Section: Section(doc, "Report header")), [new("SectionSuppress", "true")])));
+        var rows = Enumerable.Range(0, 80).SelectMany(_ => Rows()).ToArray();
+        var result = await PrintedReport.RenderAsync(doc.SaveDesign(new()), Data(null, rows));
+        Assert.Empty(result.Warnings);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        Assert.True(pdf.NumberOfPages > 1);
+        var words = pdf.GetPage(pdf.NumberOfPages).GetWords().Select(w => w.Text);
+        Assert.EndsWith($"{pdf.NumberOfPages}.00", string.Join(" ", words));
+    }
+
+    [Fact, InvariantCulture]
+    public async Task ATotalWithPageCountHelperInAGrowingCaptionKeepsBothValues()
+    {
+        var doc = Open(New.SetScript(new("", "Pages", "Crystal", "Number", "TotalPageCount")));
+        doc = Place(doc, "Report footer", "PagesField", "@Pages", "Formula", 1200);
+        doc = Formula(doc, "String", "\"Of \" & ToText({@Pages}, 0)", section: "Report footer");
+        int index = doc.Layout.Sections[Section(doc, "Report footer")].Objects.Single(o => o.Name == "AnswerField").FormatIndex!.Value;
+        doc = Open(doc.SetObjectFormat(new(new("", index), [new("CanGrow", "true")])));
+        var rows = Enumerable.Range(0, 80).SelectMany(_ => Rows()).ToArray();
+        var result = await PrintedReport.RenderAsync(doc.SaveDesign(new()), Data(null, rows));
+        Assert.Empty(result.Warnings);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        Assert.True(pdf.NumberOfPages > 1);
+        var words = pdf.GetPage(pdf.NumberOfPages).GetWords().Select(w => w.Text);
+        Assert.EndsWith($"{pdf.NumberOfPages}.00 Of {pdf.NumberOfPages}", string.Join(" ", words));
+    }
+
+    [Theory, InvariantCulture]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ATotalWithPageCountUsesTheFinalValueOfAPageCountHelper(bool placed)
+    {
+        var start = Open(New.SetScript(new("", "Pages", "Crystal", "Number", "TotalPageCount")));
+        if (placed) start = Place(start, "Report footer", "PagesField", "@Pages", "Formula", 1200);
+        var doc = Formula(start, "Number", "Sum({Crew.Units}) / ({@Pages} - 1)", section: "Report footer");
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(doc));
+        Assert.Equal("@Answer: " + Zero, error.Message);
+        var rows = Enumerable.Range(0, 80).SelectMany(_ => Rows()).ToArray();
+        var result = await PrintedReport.RenderAsync(doc.SaveDesign(new()), Data(null, rows));
+        Assert.Empty(result.Warnings);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        Assert.True(pdf.NumberOfPages > 1);
+        string expected = (80m * 63m / (pdf.NumberOfPages - 1)).ToString("N2", System.Globalization.CultureInfo.InvariantCulture);
+        Assert.Contains(pdf.GetPage(pdf.NumberOfPages).GetWords(), word => word.Text == expected);
+    }
+
+    [Theory, InvariantCulture]
+    [InlineData("Sum({Crew.Units}) / TotalPageCount")]
+    [InlineData("Local NumberVar p := TotalPageCount; Sum({Crew.Units}) / p")]
+    public async Task ATotalWithPageCountCanAlsoAppearInAPageBand(string expression)
+    {
+        var doc = Formula(New, "Number", expression, section: "Report footer");
+        var both = Place(doc, "Page footer", "PageValue", "@Answer", "Formula", 6000);
+        var (text, warnings) = await PrintAsync(both);
+        Assert.Empty(warnings);
+        Assert.EndsWith("63.00\n63.00", text);
+        var rows = Enumerable.Range(0, 80).SelectMany(_ => Rows()).ToArray();
+        var result = await PrintedReport.RenderAsync(both.SaveDesign(new()), Data(null, rows));
+        Assert.Empty(result.Warnings);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        Assert.True(pdf.NumberOfPages > 1);
+        string value = (80m * 63m / pdf.NumberOfPages).ToString("N2", System.Globalization.CultureInfo.InvariantCulture);
+        Assert.Equal(pdf.NumberOfPages + 1, pdf.GetPages().SelectMany(p => p.GetWords()).Count(w => w.Text == value));
+    }
+
     // The page count is known only when the pages are done.
     [Fact]
     public async Task APageCountDividesWhenThePagesAreDone()

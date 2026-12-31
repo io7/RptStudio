@@ -40,6 +40,21 @@ public sealed class GroupTotalsPrintTests
 
     private static byte[] NorthOnly(string function) => NorthOnly(Summaries(function));
 
+    [Theory, InvariantCulture]
+    [InlineData("{ledger.amount}")]
+    [InlineData("Local NumberVar x := {ledger.amount}; x")]
+    public async Task AFormulaMedianIncludesRecordsDiscardedByASpecifiedOrder(string expression)
+    {
+        byte[] formula = ReportDocument.Open(Summaries()).SetScript(new("", "Value", "Crystal", "Number", expression));
+        byte[] report = GroupPercentageTests.Stored(formula, 0, true, "Median of @Value", 13, Amount,
+            summarized: GroupPercentageTests.LastFormula(formula, "@Value"));
+        // North alone has a median of 15. All seven records have a median of 10.
+        report = NorthOnly(report);
+        Assert.EndsWith(" 10.00", await Text(report));
+        var child = ReportDocument.Open(report).SetParameter(new("", "Create", Definition: new ParameterDefinition { Name = "Key", Type = "Number" }));
+        Assert.EndsWith(" 10.00", await Text(Linked(child), LinkedRows([90], Ledger)));
+    }
+
     private static byte[] NorthOnly(byte[] report) => GroupOrderAuthoringTests.WithOthers(
         GroupOrderPrintTests.SetOrder(report, "Specified",
             GroupOrderPrintTests.Named("Separate", GroupOrderPrintTests.Group("North", "Equal", "North"))), 1);

@@ -1,6 +1,6 @@
 # Install RptStudio and work with a report
 
-This guide is for version 0.3.300. It takes you from a GitHub run to a printed report, and then says what the version can and cannot do. The [compatibility table](../ROADMAP.md#compatibility-at-03278) and the [control table](../ROADMAP.md#control-authoring-parity) give the details for each kind of object, with the tests behind them.
+This guide is for version 0.3.301. It takes you from a GitHub run to a printed report, and then says what the version can and cannot do. The [compatibility table](../ROADMAP.md#compatibility-at-03278) and the [control table](../ROADMAP.md#control-authoring-parity) give the details for each kind of object, with the tests behind them.
 
 ## 1. Find the packages
 
@@ -58,7 +58,7 @@ You need VS Code 1.90 or later. Install the .NET 10 runtime on the machine that 
 
 1. Run **Extensions: Install from VSIX…** and choose `rptstudio-vscode.vsix`. From a terminal, use `code --install-extension rptstudio-vscode.vsix`.
 2. To upgrade, install the newer package in the same way. It replaces the older one.
-3. Restart VS Code. `code --list-extensions --show-versions` shows `io7.rptstudio@0.3.300`.
+3. Restart VS Code. `code --list-extensions --show-versions` shows `io7.rptstudio@0.3.301`.
 4. To go back, run `code --install-extension rptstudio-vscode.vsix --force` with the older package. Without `--force`, VS Code keeps the newer version and says so.
 
 These steps were followed on Linux with VS Code 1.149.0 and an empty profile, from 0.3.268 to 0.3.276 and back.
@@ -71,7 +71,7 @@ You need x64 Visual Studio 2022 version 17.14 or later, or Visual Studio 2026, a
 2. Select the installation you use and finish the installer.
 3. Start Visual Studio. **Extensions → Manage Extensions** shows **RptStudio Report Editor** with its version.
 
-GitHub installs the package on a clean Visual Studio 2026 and runs the desktop tests there for each change. An upgrade over an earlier version, a return to an earlier version and Visual Studio 2022 have not been tested with 0.3.300. If the installer refuses an older package, uninstall the extension first.
+GitHub installs the package on a clean Visual Studio 2026 and runs the desktop tests there for each change. An upgrade over an earlier version, a return to an earlier version and Visual Studio 2022 have not been tested with 0.3.301. If the installer refuses an older package, uninstall the extension first.
 
 ## 4. Follow an example
 
@@ -102,7 +102,7 @@ An 8.5 file opens for reading only. To edit it, make a copy in the newer format.
 5. Compare the SHA-256 of the original with your note. It is the same.
 6. Print the copy with rows that you know, and compare the values with a print from Crystal Reports before you use it.
 
-The review can name charts, cross-tabs, summaries, search formulas and table links. It does not name a group sort that uses a summary: such a sort can disappear without a warning. On 0.3.271, the copies of 23 public 8.5 reports had the same page count and the same text as Crystal's own prints in all 46 comparisons. Positions, fonts and graphics were not part of that comparison. The three charts and the cross-tab in those copies print within one point of the copies that Crystal upgraded itself. Crystal draws the category labels of the original 8.5 charts smaller, so there the columns can be up to 6 points longer. Some 8.5 files open for reading but cannot be converted.
+The review can name charts, cross-tabs, summaries, search formulas and table links. It names a sort that uses a summary so you can check the group order and limit. A percentage with an unreadable base is left out and listed in the review. On 0.3.271, the copies of 23 public 8.5 reports had the same page count and the same text as Crystal's own prints in all 46 comparisons. Positions, fonts and graphics were not part of that comparison. The three charts and the cross-tab in those copies print within one point of the copies that Crystal upgraded itself. Crystal draws the category labels of the original 8.5 charts smaller, so there the columns can be up to 6 points longer. Some 8.5 files open for reading but cannot be converted.
 
 ## 6. What the version supports
 
@@ -126,19 +126,19 @@ The browser editor is for small changes. It has no print preview and no PDF expo
 
 These cases give a wrong or incomplete print without stopping it. Check for them before you rely on a report.
 
-- A formula that divides by zero stops the print and names the formula, and the subreport when it is in one. One kind can still print ∞ without a warning: a formula that reads a total, when it also reads the page count, or divides after a `Select`, a loop or a variable.
+- A division by zero normally stops the print and names the formula. In the main report body, a formula field that combines a total with the page count can use the final number of pages. Check the result for formulas embedded in text objects, page bands and subreports. A formula that reads a total and divides after a `Select`, a loop or a variable can still print ∞ without a warning.
 - When no record is selected, a color, font, number format or **Display String** with a formula can keep its fixed setting, for example when the formula reads a summary or the position of the record. There is no warning. **Suppress** does read them then, if its formula has Crystal syntax.
-- A counter in a `WhileReadingRecords` formula also counts the records that the record selection leaves out when that selection reads a formula, or a prompt without an answer. There is no warning.
+- A counter in a `WhileReadingRecords` formula can include rows left out by a formula filter or an unanswered prompt. For an independent formula filter, a warning names the counter and gives the number of excluded records when it can. A linked subreport omits the count because the input can include other parents’ records. Check the numbering against the original print.
 - A text that grows longer than a page is cut at the bottom of the page. With a database field in the page footer, a page with only the footer can follow it.
 - After a forced page break, a page footer can be missing. This happens when it holds a group summary, a database picture, an object that a condition hides, or a formula that joins the number of pages with a field. The roadmap lists [the cases](../ROADMAP.md#fields-in-the-page-footer).
 - An invalid position in `Mid`, `Left`, `Right` or `InStr` stops the print too. In a formula that reads a total, it prints an empty field.
-- A median or mode over a formula field prints a placeholder such as `[Median of @Gross]`.
+- Stored population statistics, median, mode, percentile and ranked summaries can use a numeric formula in a report or group header or footer. RptStudio leaves these statistics blank with a warning when they include descendant groups in a hierarchy. Percentages of these formula summaries remain unsupported.
 - Some properties are saved but not printed, such as a formula for the position or width of a subreport, and a link on a line or box.
 - 3D, scatter, radar, bubble, stock, numeric axis, gauge, Gantt, funnel and histogram charts do not print. **Chart Expert** shows **Not printed yet** for them.
 
 A report with an OLAP grid makes no PDF. The message names the grid.
 
-These combinations have not been tested with 0.3.300:
+These combinations have not been tested with 0.3.301:
 
 - macOS and ARM64. The VS Code package holds libraries for them, but the tests run on x64 Windows and Linux only.
 - An application that uses the printing package, and the result on paper.

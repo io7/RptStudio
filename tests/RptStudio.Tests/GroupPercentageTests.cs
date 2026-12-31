@@ -41,9 +41,9 @@ public sealed class GroupPercentageTests
     private static byte[] Add(byte[] bytes, NewGroupSummary summary) => ReportDocument.Open(bytes).InsertGroupSummary(summary);
 
     // A summary as Crystal would store it, for those that RptStudio reads but does not write.
-    private static byte[] Stored(byte[] bytes, int level, bool whole, string caption, byte operation, string field = "sales.amount",
+    internal static byte[] Stored(byte[] bytes, int level, bool whole, string caption, byte operation, string field = "sales.amount",
         int? shareOf = null, (string Name, int Slot)? second = null, NativeDatabaseFields.StorageType? result = null,
-        NativeSummaryDefinition.Reference? summarized = null, int? owner = null)
+        NativeSummaryDefinition.Reference? summarized = null, int? owner = null, int parameter = 0, bool hierarchical = false)
     {
         bytes = Add(bytes, new(":g" + level, field, "DistinctCount", WholeReport: whole));
         return ReplaceContents(bytes, "", envelope =>
@@ -52,11 +52,13 @@ public sealed class GroupPercentageTests
             var records = TslvReader.ReadAll(payload);
             var stored = records.Last(r => r.Tag == 127);
             Assert.True(NativeDatabaseFields.Nested(stored.Data, 126, out var body));
-            var definition = NativeSummaryDefinition.Read(body)! with { Operation = operation, ShareOf = shareOf };
+            var definition = NativeSummaryDefinition.Read(body)! with { Operation = operation, ShareOf = shareOf, Parameter = parameter };
             if (second is var (name, slot)) definition = definition with { Secondary = new(name, 0, slot) };
             if (summarized != null) definition = definition with { Summarized = summarized };
             byte[] tail = owner is int number ? [0, 1, ..UInt16(number)] : stored.Data[^4..];
-            byte[] summary = Frame(127, [..definition.Encode(result ?? new(6, 8, 8)), ..tail]);
+            byte[] encoded = definition.Encode(result ?? new(6, 8, 8));
+            if (hierarchical) encoded[^2] = 1;
+            byte[] summary = Frame(127, [..encoded, ..tail]);
             var placed = records.Single(r => r.Tag == 159 && Caption(r) == "DistinctCount of " + field);
             int at = 8 + placed.ParseChildren()[0].Data.Length;
             placed.ReadMutf8String(at, out int size);
@@ -456,14 +458,126 @@ public sealed class GroupPercentageTests
         }
     }
 
+    [Theory, InvariantCulture]
+    [InlineData("Median", 13, false, "5.00 11.00 21.00")]
+    [InlineData("Mode", 17, false, "5.00 11.00 21.00")]
+    [InlineData("Median", 13, true, "11.00")]
+    [InlineData("Mode", 17, true, "5.00")]
+    public async Task AStoredStatisticUsesTheNumericFormulaOfEachSelectedRow(string name, byte operation, bool whole, string expected)
+    {
+        byte[] formula = ReportDocument.Open(TwoLevels()).SetScript(new("", "Double", "Crystal", "Number", "{sales.amount} * 2 + 1"));
+        var reference = LastFormula(formula, "@Double");
+        byte[] saved = Stored(formula, 1, whole, name + " of @Double", operation, summarized: reference);
+        var print = await Print(saved, Rows(Sales.Where(s => s.Amount != null)));
+        Assert.Empty(print.Warnings);
+        string text = PrintedReport.ReadPage(print.Pdf, 1).Text;
+        Assert.DoesNotContain("@Double", text);
+        Assert.Equal(expected.Split(' '), Numbers(text));
+        // No matching field may be guessed from the caption alone.
+        var broken = Stored(formula, 1, whole, name + " of @Double", operation, summarized: reference with { Slot = 99 });
+        print = await Print(broken, Rows(Sales.Where(s => s.Amount != null)));
+        Assert.Contains("cannot find the formula", Assert.Single(print.Warnings));
+        Assert.Empty(Numbers(PrintedReport.ReadPage(print.Pdf, 1).Text));
+    }
+
+    [Theory, InvariantCulture]
+    [InlineData("PopVar", 7, 0, 9)]
+    [InlineData("PopStdDev", 8, 0, 3)]
+    [InlineData("Pth percentile", 14, 50, 8)]
+    [InlineData("Nth largest", 15, 2, 11)]
+    [InlineData("Nth smallest", 16, 2, 5)]
+    [InlineData("Nth most frequent", 18, 2, 11)]
+    public async Task AStatisticUsesTheStoredOperationAndRankOnFormulaValues(string caption, byte operation, int parameter, int expected)
+    {
+        byte[] formula = ReportDocument.Open(TwoLevels()).SetScript(new("", "Double", "Crystal", "Number", "{sales.amount} * 2 + 1"));
+        var reference = LastFormula(formula, "@Double");
+        byte[] saved = Stored(formula, 1, true, caption + " of @Double", operation, summarized: reference, parameter: parameter);
+        // Three 5s and three 11s. For frequencies replace one 11 with 17 to avoid a tie.
+        var rows = Rows(new[] { 0, 0, 0, 4, 4, operation == 18 ? 2 : 4 }.Select(i => Sales[i]));
+        var print = await Print(saved, rows);
+        Assert.Empty(print.Warnings);
+        var number = Assert.Single(Numbers(PrintedReport.ReadPage(print.Pdf, 1).Text));
+        Assert.Equal(expected, decimal.Parse(number, CultureInfo.InvariantCulture));
+    }
+
+    internal static NativeSummaryDefinition.Reference LastFormula(byte[] report, string name)
+    {
+        var payload = Payload(report);
+        return new(name, 1, NativeFieldPool.Locate(payload, TslvReader.ReadAll(payload))!.Count(NativeFieldPool.Formula) - 1);
+    }
+
+    [Theory, InvariantCulture]
+    [InlineData("Nth largest", 15, 0)]
+    [InlineData("Pth percentile", 14, 101)]
+    public async Task AnInvalidRankOnAFormulaLeavesTheSummaryBlank(string caption, byte operation, int parameter)
+    {
+        byte[] bytes = ReportDocument.Open(TwoLevels()).SetScript(new("", "Value", "Crystal", "Number", "{sales.amount}"));
+        byte[] report = Stored(bytes, 1, true, caption + " of @Value", operation, summarized: LastFormula(bytes, "@Value"), parameter: parameter);
+        var print = await Print(report, Rows(Sales));
+        Assert.Contains("rank or percentile is invalid", Assert.Single(print.Warnings));
+        Assert.Empty(Numbers(PrintedReport.ReadPage(print.Pdf, 1).Text));
+    }
+
+    [Fact, InvariantCulture]
+    public async Task AFormulaMedianUsesTheStoredDecimalPlaces()
+    {
+        byte[] bytes = ReportDocument.Open(TwoLevels()).SetScript(new("", "Value", "Crystal", "Number", "{sales.amount} / 8"));
+        byte[] report = Stored(bytes, 1, true, "Median of @Value", 13, summarized: LastFormula(bytes, "@Value"));
+        byte[] saved = ReplaceContents(report, "", envelope =>
+        {
+            var payload = ContentsCodec.Decode(envelope);
+            var records = TslvReader.ReadAll(payload);
+            var summary = ControlRecord.Read(payload, records, "").Single(c => c.Reference == "Median of @Value");
+            var formats = summary.FormatRecords(records).ToLookup(r => r.Tag);
+            Set(formats[241].Single(), 240, 2, [0, 0]); // Use the stored number format.
+            Set(NumberDisplay.Select(formats[249], 6)!, 248, 8, [3, 8]); // Three places, rounded at the third.
+            return ContentsCodec.Encode(payload, envelope);
+
+            void Set(TslvRecord block, int tag, int offset, byte[] value)
+            {
+                var inner = block.ParseChildren().Single(r => r.Tag == tag);
+                value.CopyTo(inner.Data, offset);
+                Frame(tag, inner.Data).CopyTo(block.Data, inner.StreamOffset);
+                Frame(block.Tag, block.Data).CopyTo(payload, block.StreamOffset);
+            }
+        });
+        var print = await Print(saved, Rows(Sales.Where(s => s.Amount != null)));
+        Assert.Empty(print.Warnings);
+        Assert.Equal("0.625", Assert.Single(Numbers(PrintedReport.ReadPage(print.Pdf, 1).Text)));
+    }
+
+    [Theory, InvariantCulture]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AHierarchicalMedianCannotPrintAsAnOrdinaryGroupMedian(bool formula)
+    {
+        byte[] bytes = ReportDocument.Open(TwoLevels()).SetScript(new("", "Value", "Crystal", "Number", "{sales.amount}"));
+        byte[] saved = Stored(bytes, 1, false, formula ? "Median of @Value" : "Median of sales.amount", 13,
+            summarized: formula ? LastFormula(bytes, "@Value") : null, hierarchical: true);
+        var print = await Print(saved, Rows(Sales));
+        Assert.Contains("hierarchical", Assert.Single(print.Warnings));
+        Assert.Empty(Numbers(PrintedReport.ReadPage(print.Pdf, 1).Text));
+    }
+
+    [Theory, InvariantCulture]
+    [InlineData("String", "{sales.city}", "needs a numeric formula")]
+    [InlineData("Number", "{sales.amount}", "stored as the summary of another group")]
+    public async Task AnInvalidFormulaMedianNamesTheProblem(string type, string text, string reason)
+    {
+        byte[] formula = ReportDocument.Open(TwoLevels()).SetScript(new("", "Value", "Crystal", type, text));
+        var reference = LastFormula(formula, "@Value");
+        byte[] saved = Stored(formula, 1, false, "Median of @Value", 13, summarized: reference, owner: 1);
+        var print = await Print(saved, Rows(Sales));
+        Assert.Contains(reason, Assert.Single(print.Warnings));
+        Assert.Empty(Numbers(PrintedReport.ReadPage(print.Pdf, 1).Text));
+    }
+
     [Fact, InvariantCulture]
     public async Task ASummaryOfAFormulaPrintsItsValueOrNothing()
     {
         // The formula gives 5, 5, 17; 11; 21 where there is an amount: 59 together.
         byte[] formula = ReportDocument.Open(TwoLevels()).SetScript(new("", "Double", "Crystal", "Number", "{sales.amount} * 2 + 1"));
-        var payload = Payload(formula);
-        var reference = new NativeSummaryDefinition.Reference("@Double", 1,
-            NativeFieldPool.Locate(payload, TslvReader.ReadAll(payload))!.Count(NativeFieldPool.Formula) - 1);
+        var reference = LastFormula(formula, "@Double");
         var rows = Rows(Sales.Where(s => s.Amount != null));
         async Task<PrintedReport> Stores(string caption, byte operation, int? shareOf, (string, int)? second = null) =>
             await Print(Stored(formula, 1, false, caption, operation, shareOf: shareOf, second: second, summarized: reference), rows);

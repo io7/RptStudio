@@ -64,7 +64,7 @@ internal static class PrintMonthlyChart
         Text(chart.Title, chart.TitleFont, 0, margin, width - 2 * pixel, title * 1.2);
         Text(chart.ValueAxisTitle, chart.ValueAxisTitleFont, margin + gap, top, axis * 1.35, bottom - top, turned: true);
         shapes.Draw("Rectangle", left, top, right - left, bottom - top, shapes.Stroke(0.05));
-        shapes.Draw("Line", left, top, 0, bottom - top, shapes.Stroke(0.8));
+        shapes.VerticalAxis(left, top, right, bottom, 0.8);
         for (int i = 0; i <= divisions; i++)
         {
             double y = bottom - (bottom - top) * i / divisions;
