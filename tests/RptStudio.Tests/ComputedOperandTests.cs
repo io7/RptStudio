@@ -741,6 +741,23 @@ public sealed class ComputedOperandTests
         Assert.Equal("Record selection on row 2: " + Zero, error.Message);
     }
 
+    [Theory, InvariantCulture]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task ACountComparedWithAFractionKeepsItsValueAfterRenaming(bool collision, bool divides)
+    {
+        var doc = Open(New.InsertRunningTotal(new("", "Rows", "Crew.Key", "Count")));
+        if (collision) doc = Open(doc.SetScript(new("", "Rows", "Crystal", "Number", "{Crew.Low}")));
+        string formula = divides ? "Select {#Rows} Case 5.6: 3 Default: 4 / Sum({Crew.Low})"
+            : "Select {#Rows} Case 5.6: 4 / Sum({Crew.Low}) Default: 3";
+        var footer = Formula(doc, "Number", formula, section: "Report footer");
+        if (divides)
+            Assert.Equal("@Answer: Division by zero.", (await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(footer))).Message);
+        else Assert.EndsWith("\n3.00", (await PrintAsync(footer)).Text);
+    }
+
     // The running total Share is never zero. The formula Share is, on row 2.
     [Fact]
     public async Task ARunningTotalIsNotTheFormulaOfTheSameName()

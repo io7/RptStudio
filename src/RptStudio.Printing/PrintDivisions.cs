@@ -29,8 +29,7 @@ internal sealed partial class PrintDivisions : IDisposable
         if (placed.Count == 0) return;
 
         // A null field ends a formula, unless the formula or the report takes it as zero or an empty text.
-        // A running total has another name in the print when a column or a formula shares its own.
-        var formulas = layout.Formulas.ToDictionary(p => p.Key, p => p.Value with { Text = PrintRunningTotalNames.Rename(p.Value.Text, p.Value.Basic, totalNames),
+        var formulas = layout.Formulas.ToDictionary(p => p.Key, p => p.Value with {
             DefaultValuesForNulls = p.Value.DefaultValuesForNulls || report.ConvertDatabaseNulls }, StringComparer.OrdinalIgnoreCase);
         var names = formulas.Keys.ToArray();
         var checks = Check(names).ToDictionary(p => p.First, p => p.Second, StringComparer.OrdinalIgnoreCase);
@@ -128,12 +127,16 @@ internal sealed partial class PrintDivisions : IDisposable
             var guard = new ReportFormula(text) { DefaultValuesForNulls = layout.Formulas[name].DefaultValuesForNulls };
             if (!ReportEngineFormulas.Knows(guard, numbers) &&
                 PrintEngineCalls.Write(guard, "Boolean", layout, booleanFields: booleanFields) is { } call)
-                return conditions[name] = PrintGroupOrders.Bind(report, call);
+                return conditions[name] = Bound(call);
             // A null is 0 with default values for nulls.
             if (formulas[name].DefaultValuesForNulls && !report.ConvertDatabaseNulls) text = ReportEngineFormulas.WithZeros(text, false, layout.Inputs);
-            text = PrintGroupOrders.Bind(report, ReportEngineFormulas.Write(text, layout.Inputs));
+            text = Bound(ReportEngineFormulas.Write(text, layout.Inputs));
             return conditions[name] = ReportEngineFormulas.CanRead(text) ? text : null;
         }
+
+        // Only the layout's original name tells us that a running total is a Count.
+        // Use the print alias once the guard has chosen its engine and input types.
+        string Bound(string text) => PrintGroupOrders.Bind(report, PrintRunningTotalNames.Rename(text, false, totalNames));
 
         string Add(string source, string type, string text)
         {
