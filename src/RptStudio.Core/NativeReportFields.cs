@@ -188,6 +188,8 @@ internal sealed class NativeReportFields
                 return new(summary.Operation, Problem: "RptStudio cannot find the field that it is stored for.");
             if (summary.ShareOf != null && summary.Hierarchical)
                 return new(summary.Operation, Problem: "RptStudio does not calculate a percentage of a hierarchical summary.");
+            if (summary.Hierarchical && summary.Operation is 7 or 8 or >= 10 and <= 18)
+                return new(summary.Operation, Problem: "RptStudio does not calculate this statistic for hierarchical groups.");
             if (summary.Operation is 10 or 11 or 12)
             {
                 if (summary.ShareOf != null) return new(summary.Operation, Problem: "RptStudio does not calculate a percentage of a summary of two fields.");
