@@ -428,7 +428,6 @@ public sealed class ComputedOperandTests
     [Theory]
     [InlineData("Sum({Crew.Units}) / (TotalPageCount - 1)")]
     [InlineData("If TotalPageCount = 1 Then Sum({Crew.Units}) / Sum({Crew.Low}) Else 7")]
-    [InlineData("If TotalPageCount = 1 Then Sum({Crew.Units}) / (TotalPageCount - 1) Else 0")]
     public async Task ATotalDividedAfterPaginationReportsTheFailingFormula(string formula)
     {
         var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(Formula(New, "Number", formula, section: "Report footer")));
@@ -456,11 +455,46 @@ public sealed class ComputedOperandTests
         var doc = Formula(New, "Number", "Sum({Crew.Units}) / (TotalPageCount - 1)", section: "Report footer");
         int footer = Section(doc, "Report footer");
         var hidden = Open(doc.SetObjectFormat(new(new("", Section: footer), [new("SectionSuppress", "true")])));
-        Assert.Equal((await PrintAsync(New)).Text, (await PrintAsync(hidden)).Text);
+        var result = await PrintAsync(hidden);
+        Assert.Equal((await PrintAsync(New)).Text, result.Text);
+        Assert.Empty(result.Warnings);
         int index = doc.Layout.Sections[footer].Objects.Single().FormatIndex!.Value;
         var suppressed = Open(doc.SetObjectFormat(new(new("", index), [new("Suppress", "true")])));
         var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(suppressed));
         Assert.Equal("@Answer: " + Zero, error.Message);
+    }
+
+    [Fact, InvariantCulture]
+    public async Task ATotalWithPageCountInAGrowingFieldStillChecksItsDivisor()
+    {
+        var doc = Formula(New, "Number", "Sum({Crew.Units}) / (TotalPageCount - 1)", section: "Report footer");
+        int index = doc.Layout.Sections[Section(doc, "Report footer")].Objects.Single().FormatIndex!.Value;
+        var growing = Open(doc.SetObjectFormat(new(new("", index), [new("CanGrow", "true")])));
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(growing));
+        Assert.Equal("@Answer: " + Zero, error.Message);
+    }
+
+    [Theory, InvariantCulture]
+    [InlineData("Report header")]
+    [InlineData("Details")]
+    public async Task ATotalWithPageCountInAnOmittedSectionNeedsNoPlacement(string section)
+    {
+        var doc = Formula(New, "Number", "Sum({Crew.Units}) / (TotalPageCount - 1)", section: section);
+        var hidden = Open(doc.SetObjectFormat(new(new("", Section: Section(doc, section)), [new("SectionSuppress", "true")])));
+        var (text, warnings) = await PrintAsync(hidden);
+        Assert.Empty(warnings);
+        Assert.DoesNotContain("∞", text);
+    }
+
+    [Fact, InvariantCulture]
+    public async Task ATotalWithPageCountInAGrowingTextFieldKeepsItsValue()
+    {
+        var doc = Formula(New, "String", "\"Total \" & ToText(Sum({Crew.Units}), 2) & \" (\" & PageNofM & \")\"", section: "Report footer");
+        int index = doc.Layout.Sections[Section(doc, "Report footer")].Objects.Single().FormatIndex!.Value;
+        var growing = Open(doc.SetObjectFormat(new(new("", index), [new("CanGrow", "true")])));
+        var (text, warnings) = await PrintAsync(growing);
+        Assert.Empty(warnings);
+        Assert.Contains("Total 63.00", text);
     }
 
     [Fact, InvariantCulture]
@@ -489,6 +523,13 @@ public sealed class ComputedOperandTests
         var (text, warnings) = await PrintAsync(both);
         Assert.Empty(warnings);
         Assert.EndsWith("63.00\n63.00", text);
+        var rows = Enumerable.Range(0, 80).SelectMany(_ => Rows()).ToArray();
+        var result = await PrintedReport.RenderAsync(both.SaveDesign(new()), Data(null, rows));
+        Assert.Empty(result.Warnings);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        Assert.True(pdf.NumberOfPages > 1);
+        string value = (80m * 63m / pdf.NumberOfPages).ToString("N2", System.Globalization.CultureInfo.InvariantCulture);
+        Assert.Equal(pdf.NumberOfPages + 1, pdf.GetPages().SelectMany(p => p.GetWords()).Count(w => w.Text == value));
     }
 
     // The page count is known only when the pages are done.

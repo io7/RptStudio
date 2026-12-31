@@ -93,7 +93,8 @@ internal static partial class PrintedTotals
         // The page count in a body expression is provisional. Give the final
         // print pass its total, so it can choose the branch and check the divisor.
         bool UsesPageCount(string name) => checks[name].Identifiers.Any(id => id is "totalpagecount" or "pagenofm");
-        bool PrintsInBody(string name) => report.Sections.Where(s => s.Type is not (SectionType.PageHeader or SectionType.PageFooter))
+        bool PrintsInBody(string name) => report.Sections.Where(s => s.Type is not (SectionType.PageHeader or SectionType.PageFooter) &&
+                (!s.Suppress || !string.IsNullOrWhiteSpace(s.SuppressFormula)))
             .SelectMany(s => s.Objects).OfType<FieldObject>().Any(o => o.SummaryFunction == null &&
                 o.FieldName.Equals("@" + name, StringComparison.OrdinalIgnoreCase));
         bool UsesVariable(string name) => checks[name].Variables.Any(v => v.Scope is 0 or 1) &&
