@@ -68,7 +68,7 @@ internal sealed class ReadTimeFormulas
     }
 
     private ReadTimeFormulas(ReportDefinition report, ReportLayout layout, List<Field> fields, HashSet<Field> early, IReadOnlySet<string> ranges, bool perInvocation,
-        IReadOnlySet<DataTable> tables, IReadOnlyDictionary<DataRow, JsonElement> sparse, PrintClock clock)
+        IReadOnlySet<DataTable> tables, IReadOnlyDictionary<DataRow, JsonElement> sparse, PrintClock clock, bool applySavedSelection)
     {
         this.perInvocation = perInvocation;
         this.tables = tables;
@@ -105,7 +105,7 @@ internal sealed class ReadTimeFormulas
         // RptStudio evaluates a formula filter after the read pass. A running
         // value can include rows that disappear from the print.
         if (filter != null && orderModel?.RecordSelectionFormula == null && selection == null &&
-            !layout.Scripts.Any(s => s.Kind == "Saved data selection" && PrintScripts.Written(s.Text) != null))
+            !(applySavedSelection && layout.Scripts.Any(s => s.Kind == "Saved data selection" && PrintScripts.Written(s.Text) != null)))
         {
             var counters = fields.Where(f => f.Reading && f.Check.Variables.Any(v => v.Scope != 2 && v.Assigned && !v.Own)).ToArray();
             if (counters.Length != 0)
@@ -113,7 +113,7 @@ internal sealed class ReadTimeFormulas
                 var checks = PrintGroupSelection.Dependencies(new(filter), layout.Formulas, layout.Functions).ToArray();
                 // A selection that reads the counter itself needs it on every row.
                 if (checks[0].References.Any(r => r.Name.StartsWith('@')) && checks.All(c => c.Error == null &&
-                    !c.Identifiers.Contains("whilereadingrecords") && !PrintScripts.NeedsPrintContext(c)))
+                    !PrintScripts.NeedsPrintContext(c with { Variables = c.Variables.Where(v => v.Scope != 2).ToArray() })))
                     countersBeforeSelection = counters.Select(f => f.Name).ToArray();
             }
         }
@@ -145,7 +145,7 @@ internal sealed class ReadTimeFormulas
 
     internal static async Task<(ReportLayout Layout, Dictionary<ReportLayout, ReadTimeFormulas> Plans)> PrepareAsync(
         ReportDefinition report, ReportLayout layout, RuntimeOverrides data, Dictionary<DataRow, JsonElement> originals,
-        PrintClock clock, IReadOnlySet<string> ranges, IReadOnlyDictionary<ReportDefinition, HashSet<string>> linkedRecords)
+        PrintClock clock, IReadOnlySet<string> ranges, IReadOnlyDictionary<ReportDefinition, HashSet<string>> linkedRecords, bool applySavedSelection)
     {
         var scopes = PrintData.Scopes(report, layout, data);
         var prepared = new Dictionary<ReportDefinition, ReportLayout>();
@@ -179,7 +179,8 @@ internal sealed class ReadTimeFormulas
             {
                 if (definition == report && data.Data == null) tables.Add(data.Data = new DataTable());
                 var scopeRanges = definition == report ? ranges : EmptyRanges;
-                var plan = new ReadTimeFormulas(definition, scope, active.Fields, active.Early, scopeRanges, ReadsPerChildInvocation(report, definition), tables, originals, clock);
+                var plan = new ReadTimeFormulas(definition, scope, active.Fields, active.Early, scopeRanges, ReadsPerChildInvocation(report, definition),
+                    tables, originals, clock, applySavedSelection);
                 available -= tables.Sum(t => (long)t.Rows.Count * active.Fields.Count);
                 if (available < 0) throw new ArgumentException("Choose fewer rows or calculated fields. Print preview can contain up to two million cells.");
                 scope = plan.DefineColumns(placements, tables, definition == report);

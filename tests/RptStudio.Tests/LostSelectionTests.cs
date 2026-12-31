@@ -574,9 +574,13 @@ public sealed class LostSelectionTests
     [InlineData("{sales.amount} > 9", "10 1 12 2 20 3", false)]
     [InlineData("{@Net} > 0", "10 1 12 2 5 3 20 4", false)]
     [InlineData("{@Count} < 3", "10 1 12 2", false)]
-    public async Task ACounterNamesRecordsReadBeforeAnIndependentFormulaFilter(string selection, string expected, bool warn)
+    [InlineData("{@Net} > 9", "10 1 12 2 20 4", true, "Local NumberVar a := {sales.amount}; a")]
+    [InlineData("{@Net} > 9", "10 1 12 2 20 4", true, "{sales.amount}", true)]
+    public async Task ACounterNamesRecordsReadBeforeAnIndependentFormulaFilter(string selection, string expected, bool warn,
+        string net = "{sales.amount}", bool unusedSavedFilter = false)
     {
-        var doc = Script(Plain.Value, "Net", "Number", "{sales.amount}");
+        var doc = Script(Plain.Value, "Net", "Number", net);
+        if (unusedSavedFilter) doc = Select(doc, "False", "Saved data selection");
         doc = Script(doc, "Count", "Number", "WhileReadingRecords; NumberVar n; n := n + 1; n");
         doc = Select(Place(doc, "Details", "Counter", "@Count", "Formula", 5000), selection);
         object[] rows = [Row("A", 10), Row("B", 12), Row("C", 5), Row("D", 20)];
