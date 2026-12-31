@@ -23,7 +23,8 @@ internal sealed class NativeReportFields
     private readonly Dictionary<int, string> mapValues = [];
     internal string? MapValue(ControlRecord map) => mapValues.GetValueOrDefault(map.Start);
     private readonly HashSet<int> nestedCharts = [];
-    internal bool HasNestedSeries(ControlRecord chart) => nestedCharts.Contains(chart.Start);
+    internal ChartDefinition? Chart(ControlRecord control) =>
+        control.Chart is { } chart && nestedCharts.Contains(control.Start) ? chart with { NestedSeries = true } : control.Chart;
     private readonly Dictionary<int, PrintedSummary> printedSummaries = [];
     private readonly Dictionary<int, byte> summaryTypes = [];
     internal byte? SummaryType(int slot) => summaryTypes.TryGetValue(slot, out var type) ? type : null;

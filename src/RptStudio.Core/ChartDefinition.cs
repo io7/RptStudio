@@ -78,9 +78,9 @@ public sealed record ChartDefinition(int StyleCode, int Subtype, string Family, 
     public ChartType? Type => ChartTypes.Find(StyleCode, Subtype);
     // What the editors say about printing this chart.
     [System.Text.Json.Serialization.JsonIgnore]
-    internal string Printing => NestedSeries ? "Group levels may be missing from the print"
-        : Type != null && Data?.Editable == true ? "Printed by RptStudio"
-        : ChartTypes.NotPrinted.Contains(Family) ? "Not printed yet" : "Printed by the report engine";
+    internal string Printing => ChartTypes.NotPrinted.Contains(Family) ? "Not printed yet"
+        : NestedSeries ? "Group levels may be missing from the print"
+        : Type != null && Data?.Editable == true ? "Printed by RptStudio" : "Printed by the report engine";
     private int WritableText { get; init; }
     internal ReportFont SubtitleFont { get; init; } = DefaultSubtitle;
     internal ReportFont FootnoteFont { get; init; } = DefaultFootnote;

@@ -15,7 +15,7 @@ internal static class PrintGraphicWarnings
             foreach (var item in section.Objects)
             {
                 if (item.Suppressed && string.IsNullOrWhiteSpace(item.SuppressFormula)) continue;
-                if (item.SubreportId is { } id) children.Add(id);
+                if (item.SubreportId is { } id && item.SubreportFormat?.OnDemand != true) children.Add(id);
                 string name = item.Name.Length == 0 ? section.Name : item.Name;
                 if (item.Kind == "Map")
                     yield return $"{owner}RptStudio cannot print the map \"{name}\".";

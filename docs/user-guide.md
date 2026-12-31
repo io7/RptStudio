@@ -136,6 +136,7 @@ These cases give a wrong or incomplete print without stopping it. Check for them
 - Stored population statistics, median, mode, percentile and ranked summaries can use a numeric formula in a report or group header or footer. RptStudio leaves these statistics blank with a warning when they include descendant groups in a hierarchy. Percentages of these formula summaries remain unsupported.
 - Some properties are saved but not printed, such as a formula for the position or width of a subreport, and a link on a line or box.
 - Maps and 3D, scatter, radar, bubble, stock, numeric axis, gauge, Gantt, funnel and histogram charts do not print. Check the warnings before sharing a PDF. A chart that plots a subgroup summary for each outer group can also be missing or incomplete.
+- A group on an ID can show a different text field as its name. RptStudio recognises the generated `ToText` caption on a placed group name. A name inside a text object or formula can still show the ID. Check both the header and the footer.
 
 A report with an OLAP grid makes no PDF. The message names the grid.
 

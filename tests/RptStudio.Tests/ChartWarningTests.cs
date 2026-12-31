@@ -46,6 +46,35 @@ public sealed class ChartWarningTests
     }
 
     [Fact]
+    public void ChartExpertShowsTheLimitsOfTheStoredSeries()
+    {
+        string Printing(bool gauge, bool nested)
+        {
+            var doc = ReportDocument.Open(ChartReport(gauge, nested));
+            return doc.InspectFormat(Expert(doc)).Properties.Single(p => p.Key == "ChartPrinting").Value!;
+        }
+        Assert.Equal("Group levels may be missing from the print", Printing(false, true));
+        Assert.Equal("Printed by the report engine", Printing(false, false));
+        Assert.Equal("Not printed yet", Printing(true, true));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task WarnForAnEmbeddedChartOnlyWhenItsSubreportPrints(bool onDemand)
+    {
+        var parent = Sales();
+        var doc = ReportDocument.Open(parent.InsertControl(new("", Section(parent, "Report header"), "Subreport", "Child", new(0, 0, 9000, 5000))
+            { Report = ChartReport(true, false) }));
+        var site = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.SubreportId != null);
+        var bytes = onDemand ? doc.SetObjectFormat(new(new("", site.FormatIndex!.Value), [new("OnDemand", "true")])) : doc.SaveDesign(new());
+        var data = JsonSerializer.SerializeToElement(new { rows = Rows, subreports = new { Child = Rows } });
+        var printed = await PrintedReport.RenderAsync(bytes, data);
+        if (onDemand) Assert.Empty(printed.Warnings);
+        else Assert.Contains("SalesChart", Assert.Single(printed.Warnings));
+    }
+
+    [Fact]
     public async Task SuppressedChartDoesNotWarn()
     {
         var doc = ReportDocument.Open(ChartReport(true, false));

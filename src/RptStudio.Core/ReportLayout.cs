@@ -546,8 +546,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             bool suppressed = parsed?.SuppressOverride == true || props >= 0 &&
                 part.Records[props].ParseChildren().FirstOrDefault(r => r.Tag == 252)?.Data is [0, 0, ..];
             string? mapValue = c.Kind == "Map" ? part.ReportFields.MapValue(c) : null;
-            var graphic = c.Chart != null && part.ReportFields.HasNestedSeries(c) ? c.Chart with { NestedSeries = true } : c.Chart;
-            return result with { Chart = graphic, MapValue = mapValue, PictureId = imageId, Kind = picture?.IsOle == true ? "OLE object" : c.Kind,
+            return result with { Chart = part.ReportFields.Chart(c), MapValue = mapValue, PictureId = imageId, Kind = picture?.IsOle == true ? "OLE object" : c.Kind,
                 DatabasePictureIndex = c.DatabasePicture is { } blob && part.DatabaseFields.IsDeclaredPicture(blob) ? c.DatabasePictureIndex : null,
                 SuppressFormula = condition, Suppressed = suppressed, SuppressSyntax = suppression != null && !part.IsShared(suppression) ? suppression.Syntax : null,
                 StoredSuppression = suppression?.Expression,
