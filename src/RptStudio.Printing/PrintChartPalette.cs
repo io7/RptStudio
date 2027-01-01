@@ -67,7 +67,7 @@ internal static class PrintChartPalette
     // A field beside the plot gives a report header a table of its own.
     // Its non-repeating header still sees the entire unfiltered dataset.
     // The report footer is the footer of the detail table, over every record.
-    private static bool WholeReport(XElement plot)
+    internal static bool WholeReport(XElement plot)
     {
         XNamespace ns = plot.Name.Namespace;
         var scopes = plot.Ancestors().Where(a => a.Element(ns + "DataSetName") != null).ToArray();
