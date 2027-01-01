@@ -201,6 +201,8 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                         fields.Mark(definition, scope.Layout, ref formats);
                         specials.Mark(definition, scope.Layout, printClock.Moment);
                         divisions.Mark(definition, scope.Layout, SubreportMessages.Prefix(printModel, definition), totalNames.GetValueOrDefault(definition), reading?.GetValueOrDefault(scope.Layout), ref formats);
+                        // A division check must test the same group name as the formula it guards.
+                        specials.MarkGroupCalls(definition);
                     }
                 pagination.Patterns.Mark(printModel);
                 (mainRdl, subreportRdls) = divisions.Convert(printModel, () => PrintFieldNames.ConvertReport(printModel,

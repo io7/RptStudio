@@ -358,9 +358,11 @@ internal static partial class PrintTopN
                         text.Value = text.Value.Replace(old, PrintGroupNumbers.Key(grouping), StringComparison.Ordinal);
             }
             // The name of a group on a number or a date prints in the format of its box.
+            // A text description already names the group, even if its key has a number format.
+            if (PrintGroupNames.Description(group) != null || PrintGroupOrders.For(group) != null) continue;
             string name = PrintFieldNames.Convert(report, () => PrintGroupNames.Caption(null, group))!, placed = "=" + PrintFieldNames.Convert(report, () => PrintGroupOrders.Caption(group));
             foreach (var box in document.Descendants(ns + "Textbox").Where(b => b.Element(ns + "Value")?.Value == placed))
-                if (box.Element(ns + "Style")?.Element(ns + "Format")?.Value is { Length: > 0 } format && PrintGroupOrders.For(group) == null)
+                if (box.Element(ns + "Style")?.Element(ns + "Format")?.Value is { Length: > 0 } format)
                     box.Element(ns + "Value")!.Value = "=" + Named(group, $"Format({name}, {(format[0] == '=' ? format[1..] : $"\"{format.Replace("\"", "\"\"")}\"")})");
         }
         if (report.SortFields.Count == 0 && MainTable(document)?.Element(ns + "TableGroups")?.Elements(ns + "TableGroup").LastOrDefault()?.Element(ns + "Sorting") is { } inner)

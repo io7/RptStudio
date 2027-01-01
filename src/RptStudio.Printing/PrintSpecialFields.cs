@@ -79,11 +79,7 @@ internal sealed class PrintSpecialFields : IDisposable
 
         bool Renamed(string source) => shared.Contains(source) || Value(source, layout, printed, null) != null || IsGroupNumber(source);
         // A text names a group that keeps its own number or date as an ordinary group does (see PrintGroupOrders.Caption).
-        if (layout.Groups.Any(g => g.CaptionField != null))
-        {
-            PrintGroupNames.BindDescriptions(report, layout);
-            MarkGroupCalls(report);
-        }
+        PrintGroupNames.BindDescriptions(report, layout);
         var captions = report.Groups.Select((g, i) => (Group: g, Level: i)).Where(g => PrintGroupOrders.For(g.Group)?.Own != null ||
                 PrintTopN.Gathers(g.Group) || PrintGroupNames.Description(g.Group) != null)
             .Select(g => (g.Group, g.Level, Caption: PrintFieldNames.Convert(report, () => PrintGroupOrders.Caption(g.Group))!))
@@ -127,8 +123,9 @@ internal sealed class PrintSpecialFields : IDisposable
     // A formula with a total goes through the converter. There GroupName would
     // read the raw key. Give just the call a temporary field, leaving the key of
     // Sum and other group arguments alone.
-    private void MarkGroupCalls(ReportDefinition report)
+    internal void MarkGroupCalls(ReportDefinition report)
     {
+        if (!report.Groups.Any(g => PrintGroupNames.Description(g) != null)) return;
         var references = new Dictionary<GroupDefinition, string>();
         foreach (var field in report.Fields.OfType<FormulaField>().Where(f =>
             f.FormulaText.Contains("GroupName", StringComparison.OrdinalIgnoreCase)).ToArray())

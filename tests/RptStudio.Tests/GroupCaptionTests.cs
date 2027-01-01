@@ -132,6 +132,21 @@ public sealed class GroupCaptionTests
     }
 
     [Fact]
+    public async Task TheNumberFormatOfTheKeyCannotReplaceATopGroupsDescription()
+    {
+        var bytes = Rank(Described(), 1, others: "Rest");
+        var layout = ReportDocument.Open(bytes).Layout;
+        using var input = new MemoryStream(bytes);
+        var report = RptParser.Parse(input).Report!;
+        PrintTopN.Restore(report, layout);
+        var header = report.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "GroupName1");
+        header.Format = header.Format with { FormatString = "0.00" };
+        var result = await ModelPrinter.RenderAsync(report, PrintData.Read(Data, report), new HashSet<string>(), layout: layout);
+        string text = PrintedReport.ReadPage(result.Pdf, 1).Text;
+        Assert.Equal("Blue 1.00 20.00 Blue Rest 2.00 3.00 15.00 Rest", string.Join(" ", text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)));
+    }
+
+    [Fact]
     public async Task GroupSelectionCanAskForEitherTheNameOrTheKey()
     {
         var byName = Select(Described(), "Group selection", "GroupName({ledger.id}) = 'Blue'");
@@ -171,6 +186,25 @@ public sealed class GroupCaptionTests
         Assert.Contains("1.00 1:Blue", lines);
         Assert.Contains("2.00 2:Blue", lines);
         Assert.Contains("3.00 3:Red", lines);
+    }
+
+    [Fact]
+    public async Task DivisionByZeroInTheNamedGroupStopsThePrint()
+    {
+        var report = Whole(Described(), "Details",
+            "If GroupName({ledger.id}) = 'Red' Then 100 / (Sum({ledger.amount}, {ledger.id}) - 5) Else 0");
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintedReport.RenderAsync(report, Data));
+        Assert.Equal("@Whole: Division by zero.", error.Message);
+    }
+
+    [Fact]
+    public async Task DivisionByZeroOutsideTheSelectedBranchIsNotReached()
+    {
+        var report = Whole(Described(), "Details",
+            "If GroupName({ledger.id}) = 'Red' Then 0 Else 100 / (Sum({ledger.amount}, {ledger.id}) - 5)");
+        var lines = await Lines(report, Data);
+        Assert.Contains("3.00 0.00", lines);
+        Assert.Contains("2.00 20.00", lines);
     }
 
     [Fact]
