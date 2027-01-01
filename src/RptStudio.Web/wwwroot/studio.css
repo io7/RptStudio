@@ -51,6 +51,10 @@ h2 { margin: 0; font-size: .95rem; font-weight: 680; letter-spacing: -.015em; co
 .outline .record-sort-list li { padding: 4px 0; white-space: normal; overflow-wrap: anywhere; }
 .outline .record-sort-list strong { font-weight: 600; }
 .outline .record-sort-direction { display: block; margin-top: 3px; max-width: 100%; font-size: .8rem; }
+.outline .record-sort-actions { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 3px; }
+.outline .record-sort-add { margin: 4px 4px 8px 17px; }
+.outline .record-sort-add select { display: block; width: 100%; margin-bottom: 4px; font-size: .82rem; }
+.outline :is(.record-sort-add, .record-sort-actions) button { width: auto; padding: 3px 5px; margin: 0; font-size: .8rem; border: 1px solid var(--border); }
 .outline .record-sort-note { margin: 0 0 5px; padding: 0 4px 0 17px; font-size: .78rem; color: var(--muted); }
 .outline [aria-current=true], .bandname.selected { background: #e8efff; color: #244a9e; font-weight: 600; }
 .canvas-panel { background: #e5eaf1; min-width: 0; }

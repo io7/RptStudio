@@ -13,6 +13,7 @@ const {installPrintService} = require('./print-service.cjs');
 const {testCarrierGroups} = require('./carrier-groups.cjs');
 const {testFormulaGroup} = require('./formula-group.cjs');
 const {testGroupOrder} = require('./group-order.cjs');
+const {testRecordSorts} = require('./record-sorts.cjs');
 const {testInsertGroup} = require('./insert-group.cjs');
 const {testCrossTabLevels} = require('./cross-tab-handoff.cjs');
 const {testScripts} = require('./report-scripts.cjs');
@@ -134,6 +135,7 @@ async function exercise(session) {
   await testRunningTotal(session,path.join(workspace,'Ledger.rpt'));
   await testFormulaGroup(session,workspace);
   await testGroupOrder(session,workspace);
+  await testRecordSorts(session,workspace);
   await testPrinting(session, report, path.join(workspace, 'PrintPreview.json'));
   await testPrintJob(session, workspace, service);
   await testRangePrinting(session,path.join(workspace,'RangeCustomers.rpt'),path.join(workspace,'RangeCustomers.json'));

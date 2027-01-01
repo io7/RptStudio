@@ -646,6 +646,8 @@ EndGlobal
     Test-GroupOrder "$root/tests/fixtures/meridian/TransitTime.rpt" "$root/tests/fixtures/meridian/TransitShipments.json"
     . "$PSScriptRoot/Test-InsertGroup.ps1"
     Test-InsertGroup "$root/tests/fixtures/meridian/BasicSyntax.rpt" "$root/tests/fixtures/meridian/CustomerGroups.json"
+    . "$PSScriptRoot/Test-RecordSorts.ps1"
+    Test-RecordSorts "$root/tests/fixtures/meridian/BasicSyntax.rpt"
     . "$PSScriptRoot/Test-InsertCrossTab.ps1"
     Test-InsertCrossTab "$root/tests/fixtures/CrossTabSales.rpt"
     . "$PSScriptRoot/Test-FormulaWorkshop.ps1"

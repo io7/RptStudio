@@ -165,6 +165,7 @@ function activate(context) {
         insertRunningTotal: msg => ['Create running total', doc.insertRunningTotal(msg.total, msg.selection, doc.epoch)],
         setRunningTotal: msg => [parameterCommand(msg.change) + ' running total', doc.setRunningTotal(msg.change, msg.selection, doc.epoch)],
         setGroupOrder: msg => ['Change group order', doc.setGroupOrder(msg.change, doc.epoch)],
+        setRecordSort: msg => ['Change record sorts', doc.setRecordSort(msg.change, doc.epoch)],
         setParameter: msg => [parameterCommand(msg.change) + ' parameter field', doc.setParameter(msg.change, msg.selection, doc.epoch)],
         setTextContent: msg => ['Edit text object', doc.setTextContent(msg.content, doc.epoch)],
         setObjectFormat: msg => ['Format object', doc.setObjectFormat(withMode(msg.format), doc.epoch)],

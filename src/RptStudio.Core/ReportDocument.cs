@@ -238,6 +238,14 @@ public sealed partial class ReportDocument
         return WriteContents(part, section.Insert(part, request));
     }
 
+    public byte[] SetRecordSort(RecordSortChange request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var (part, _) = WritableScope(request.Scope);
+        var writer = part.RecordSortWriter ?? throw new ArgumentException("This report cannot change its record sort list.");
+        return WriteContents(part, ContentsCodec.Encode(writer.Write(part, request), part.Envelope));
+    }
+
     public byte[] InsertGroup(NewGroup request)
     {
         ArgumentNullException.ThrowIfNull(request);

@@ -21,6 +21,7 @@ internal sealed class ReportDefinitionPart
     internal IReadOnlyDictionary<string, int> ScriptTypes { get; set; } = new Dictionary<string, int>();
     public NativeReportFields ReportFields { get; set; } = new();
     public NativeGroupInsertion? GroupInsertion { get; set; }
+    internal NativeRecordSorts? RecordSortWriter { get; set; }
     public NativeGroupSummary? SummaryPool { get; set; }
     public Dictionary<string, (int Level, int FooterSection)> SummaryTargets { get; } = [];
     /// <summary>The layout section that receives a total over the whole report, when one can.</summary>

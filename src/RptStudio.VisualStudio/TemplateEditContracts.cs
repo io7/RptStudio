@@ -148,8 +148,18 @@ internal sealed class TemplateWrite
     [DataMember(EmitDefaultValue = false)] public TemplateNewRunningTotal? InsertRunningTotal { get; set; }
     [DataMember(EmitDefaultValue = false)] public TemplateRunningTotalChange? SetRunningTotal { get; set; }
     [DataMember(EmitDefaultValue = false)] public TemplateGroupOrderChange? SetGroupOrder { get; set; }
+    [DataMember(EmitDefaultValue = false)] public TemplateRecordSortChange? SetRecordSort { get; set; }
     [DataMember(EmitDefaultValue = false)] public TemplateScript? SetScript { get; set; }
     [DataMember(EmitDefaultValue = false)] public TemplatePictureBinding? SetDatabasePictureField { get; set; }
+}
+
+[DataContract]
+internal sealed class TemplateRecordSortChange
+{
+    [DataMember] public string Scope { get; set; } = "";
+    [DataMember] public string Action { get; set; } = "";
+    [DataMember] public string Field { get; set; } = "";
+    [DataMember(EmitDefaultValue = false)] public string? Id { get; set; }
 }
 
 // The order of an existing group: Ascending, Descending, Specified (named groups) or Formula.

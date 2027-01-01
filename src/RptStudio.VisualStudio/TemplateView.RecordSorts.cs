@@ -9,7 +9,7 @@ using System.Windows.Controls;
 namespace RptStudio.VisualStudio;
 
 // The sort keys this scope's design defines, groups first by level, then record sorts in stored order.
-// Plain database record sorts can toggle Ascending/Descending with undo; all other keys remain read-only.
+// A structural edit changes sort IDs. Apply pending directions first, then select the field in the new outline.
 internal sealed partial class TemplateView
 {
     internal const string RecordSortNote = "Saved rows may have a different order.";
@@ -25,6 +25,11 @@ internal sealed partial class TemplateView
     private readonly RadioButton recordSortDescending = new() { Content = "_Descending", GroupName = "RptStudioRecordSortOrder", Margin = new Thickness(0, 4, 0, 4) };
     private readonly Dictionary<string, (TreeViewItem Node, TextBlock Label, int Ordinal, TemplateRecordSort Key)> recordSortNodes = new(StringComparer.Ordinal);
     private TemplateRecordSort? selectedRecordSort;
+    private readonly Func<TemplateRecordSortChange, bool> setRecordSort;
+    private readonly Button sortUp = new() { Content = "Move up" };
+    private readonly Button sortDown = new() { Content = "Move down" };
+    private readonly Button removeSort = new() { Content = "Remove sort" };
+    private StackPanel? addSortPanel;
 
     private void BuildRecordSortInspector(StackPanel inspector)
     {
@@ -35,8 +40,35 @@ internal sealed partial class TemplateView
         recordSortDescending.Checked += (_, _) => ChooseRecordSortDirection("Descending");
         recordSortOptions.Children.Add(recordSortAscending);
         recordSortOptions.Children.Add(recordSortDescending);
+        ActionButton(sortUp, "Up");
+        ActionButton(sortDown, "Down");
+        ActionButton(removeSort, "Remove");
         recordSortOptions.Visibility = Visibility.Collapsed;
         inspector.Children.Add(recordSortOptions);
+
+        void ActionButton(Button button, string action)
+        {
+            AutomationProperties.SetAutomationId(button, "RptStudioRecordSort" + action);
+            button.Margin = new Thickness(2);
+            button.Click += (_, _) =>
+            {
+                if (selectedRecordSort is { Id: { } id } sort) ChangeRecordSort(action, sort.Field, id);
+            };
+            recordSortOptions.Children.Add(button);
+        }
+    }
+
+    private void ChangeRecordSort(string action, string field, string? id = null)
+    {
+        if (updating || readOnly || showingPreview || !IsEnabled || !ReferenceEquals(Content, designSurface)) return;
+        if (!setRecordSort(new() { Scope = Selection.Scope, Action = action, Field = field, Id = id })) return;
+        foreach (var entry in recordSortNodes.Values)
+        {
+            if (entry.Key.Field != field) continue;
+            entry.Node.IsSelected = true;
+            entry.Node.BringIntoView();
+            break;
+        }
     }
 
     private string? RecordSortDirection(TemplateRecordSort key) =>
@@ -52,11 +84,14 @@ internal sealed partial class TemplateView
     private void AddRecordSortOutline(TemplateLayout layout)
     {
         recordSortNodes.Clear();
-        if (layout.RecordSorts is not { } sorts) return;
+        addSortPanel = null;
+        if (layout.RecordSorts == null && layout.RecordSortFields is not { Length: > 0 }) return;
+        var sorts = layout.RecordSorts ?? new TemplateRecordSortList();
         var root = new TreeViewItem { Header = "Sort Order", IsExpanded = true, ToolTip = RecordSortNote };
         AutomationProperties.SetAutomationId(root, "RptStudioSortOrder");
         AutomationProperties.SetHelpText(root, RecordSortNote);
-        root.Items.Add(Note(RecordSortNote));
+        root.Items.Add(Note(layout.RecordSortFields == null ? RecordSortNote :
+            "Groups come first. Each field breaks ties in the previous fields."));
         for (int i = 0; i < sorts.Keys.Length; i++)
         {
             var key = sorts.Keys[i];
@@ -71,6 +106,22 @@ internal sealed partial class TemplateView
         if (sorts.Unreadable > 0)
             root.Items.Add(Note(sorts.Unreadable == 1 ? "Could not read 1 stored sort entry."
                 : "Could not read " + sorts.Unreadable.ToString(CultureInfo.InvariantCulture) + " stored sort entries."));
+        if (layout.RecordSortFields is { Length: > 0 } fields && !showingPreview)
+        {
+            var choice = new ComboBox { ItemsSource = fields, SelectedIndex = 0, MaxDropDownHeight = 240 };
+            AutomationProperties.SetAutomationId(choice, "RptStudioNewSortField");
+            AutomationProperties.SetName(choice, "New sort field");
+            var add = new Button { Content = "Add sort", Margin = new Thickness(0, 3, 0, 4) };
+            AutomationProperties.SetAutomationId(add, "RptStudioAddSort");
+            add.Click += (_, _) =>
+            {
+                if (choice.SelectedItem is string field) ChangeRecordSort("Add", field);
+            };
+            addSortPanel = new StackPanel { Width = 138, IsEnabled = !readOnly };
+            addSortPanel.Children.Add(choice);
+            addSortPanel.Children.Add(add);
+            root.Items.Add(addSortPanel);
+        }
         tree.Items.Add(root);
 
         static TextBlock Wrapped(string text) => new() { Text = text, TextWrapping = TextWrapping.Wrap, MaxWidth = 138 };
@@ -98,6 +149,11 @@ internal sealed partial class TemplateView
             return;
         }
         string? active = RecordSortDirection(sort);
+        sortUp.Visibility = sortDown.Visibility = removeSort.Visibility =
+            current.RecordSortFields == null ? Visibility.Collapsed : Visibility.Visible;
+        var editable = current.RecordSorts?.Keys.Where(k => k.CanEditDirection).ToArray();
+        sortUp.IsEnabled = editable?.FirstOrDefault() != sort;
+        sortDown.IsEnabled = editable?.LastOrDefault() != sort;
         recordSortAscending.IsChecked = active == "Ascending";
         recordSortDescending.IsChecked = active == "Descending";
         recordSortOptions.IsEnabled = !readOnly && !showingPreview;

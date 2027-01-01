@@ -428,6 +428,29 @@ test('record sorts list each scope\'s design keys in priority order and toggle d
   await reopened.save(uri, false);
   assert.equal((await Report.open(uri)).layout.recordSorts.keys[0].direction, 'Descending');
 });
+test('pending directions survive a new sort and removal cannot reuse a stale id', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'rptstudio-sort-'));
+  t.after(() => fs.rm(dir, {recursive:true, force:true}));
+  const uri = {fsPath:path.join(dir, 'Order.rpt')};
+  await fs.copyFile(path.resolve(__dirname, '../../../tests/fixtures/meridian/InvoiceAgingRecordSort.rpt'), uri.fsPath);
+  const doc = await Report.open(uri);
+  const epoch = doc.epoch;
+  doc.change([{group:'recordSortOrders', id:':s0', value:'Ascending'}], epoch);
+  const add = await doc.setRecordSort({action:'Add', scope:'', field:'invoice.due_date'}, epoch);
+  const order = () => doc.layout.recordSorts.keys.map(k => [k.field,k.direction]);
+  assert.deepEqual(order(), [['invoice.amount_net','Ascending'],['invoice.due_date','Ascending']]);
+  await add.undo();
+  assert.equal(doc.edits.recordSortOrders[':s0'],'Ascending');
+  await add.redo();
+  const remove = {action:'Remove', scope:'', field:'invoice.amount_net', id:':s0'};
+  await assert.rejects(doc.setRecordSort(remove, epoch), /report changed/i);
+  await doc.setRecordSort(remove, doc.epoch);
+  await assert.rejects(doc.setRecordSort(remove, doc.epoch), /choose a record sort/i);
+  await doc.save(uri,true);
+  const saved = await Report.open(uri);
+  assert.deepEqual(saved.layout.recordSorts.keys.map(k => [k.id,k.field]), [[':s0','invoice.due_date']]);
+});
+
 test('native writes reject unknown edit properties without producing a saved report', async () => {
   const bytes = await fs.readFile(sample);
   const id = heading(await run('inspect',bytes)).id;

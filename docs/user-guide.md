@@ -1,6 +1,6 @@
 # Install RptStudio and work with a report
 
-This guide is for version 0.3.304. It takes you from a GitHub run to a printed report, and then says what the version can and cannot do. The [compatibility table](../ROADMAP.md#compatibility-at-03278) and the [control table](../ROADMAP.md#control-authoring-parity) give the details for each kind of object, with the tests behind them.
+This guide is for version 0.3.305. It takes you from a GitHub run to a printed report, and then says what the version can and cannot do. The [compatibility table](../ROADMAP.md#compatibility-at-03278) and the [control table](../ROADMAP.md#control-authoring-parity) give the details for each kind of object, with the tests behind them.
 
 ## 1. Find the packages
 
@@ -58,7 +58,7 @@ You need VS Code 1.90 or later. Install the .NET 10 runtime on the machine that 
 
 1. Run **Extensions: Install from VSIX…** and choose `rptstudio-vscode.vsix`. From a terminal, use `code --install-extension rptstudio-vscode.vsix`.
 2. To upgrade, install the newer package in the same way. It replaces the older one.
-3. Restart VS Code. `code --list-extensions --show-versions` shows `io7.rptstudio@0.3.304`.
+3. Restart VS Code. `code --list-extensions --show-versions` shows `io7.rptstudio@0.3.305`.
 4. To go back, run `code --install-extension rptstudio-vscode.vsix --force` with the older package. Without `--force`, VS Code keeps the newer version and says so.
 
 These steps were followed on Linux with VS Code 1.149.0 and an empty profile, from 0.3.268 to 0.3.276 and back.
@@ -111,6 +111,7 @@ The review can name charts, cross-tabs, summaries, search formulas and table lin
 | Open | Reports in the Unicode format that came after Crystal Reports 8.5, up to 16 MiB. Older files open for reading only. | Virtual workspaces in VS Code are not supported. |
 | Create | A blank report, a report from one SQLite table, or a report from one SQL Server table or view. | No joins in the designer. |
 | Edit | Text, also with several styles, line breaks and fields in one text object. Fields, lines, boxes, pictures, running totals, sections, parameters and formulas. Cross-tabs in a report header or footer, with up to four levels on each axis. Charts in the header or footer of the main report. | A control or property that RptStudio cannot write safely is read-only. New OLE objects, maps and OLAP grids are not supported. The [control table](../ROADMAP.md#control-authoring-parity) lists the rest. |
+| Record sorts | In **Sort Order**, choose a database field and select **Add sort**. Choose ascending or descending. Move a key up or down to change its priority, or remove it. In Visual Studio, select the key in the outline to see its controls. | Requires a supported design without saved rows and a field already declared in that report. Formula sorts and keys tied to a group can prevent changes to the list. |
 | Groups and summaries | Order a group up or down, by named groups in your own order, or by a formula. Add 16 kinds of summary and a weighted average, and show a sum as a percentage of the report or of an outer group. | You can name groups on text, number and currency fields only. The editors do not create a top or bottom N, a sort by a summary, a correlation or a covariance. Those from Crystal print. Print preview says so when a group prints in another order than the one stored. |
 | Special fields | Page, record and group numbers, dates and times, title and comments. Also the data date and time, the record selection formula, and the author, creation date and path of the file. | A field without a known value prints blank with a warning. You cannot place the group selection formula or a template field. |
 | Subreports | Create or import a subreport. Create the parameter for a link in the same step, for text, number, Boolean, date and date-time values. | For a currency or time value, create the parameter in the subreport first. |
@@ -140,7 +141,7 @@ These cases give a wrong or incomplete print without stopping it. Check for them
 
 A report with an OLAP grid makes no PDF. The message names the grid.
 
-These combinations have not been tested with 0.3.304:
+These combinations have not been tested with 0.3.305:
 
 - macOS and ARM64. The VS Code package holds libraries for them, but the tests run on x64 Windows and Linux only.
 - An application that uses the printing package, and the result on paper.
