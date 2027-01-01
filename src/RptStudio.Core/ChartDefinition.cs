@@ -188,7 +188,10 @@ public sealed record ChartDefinition(int StyleCode, int Subtype, string Family, 
         if (!Ordinals(9)) return (subtitle, footnote, null); // formats, automatic ranges and division methods
         bool automaticColumns = vertical && record.Data.AsSpan(settings, at - settings) is [0, 0, 0, 1, 1, 1, 0, 0, 0];
         at += 12; // division counts
-        if (!Ordinals(style is 5 or 6 ? 4 : 3)) return (subtitle, footnote, null); // color, labels and optional viewing angle
+        int drawing = at;
+        if (!Ordinals(style is 5 or 6 ? 4 : 3)) return (subtitle, footnote, null);
+        // The monthly plot uses the template palette, no data labels and a flat view.
+        automaticColumns &= record.Data.AsSpan(drawing, at - drawing) is [0, 0, 0];
         // The drawing template's stream number, then 22 bytes.
         if (record.Data.Length - at >= 4) template = record.ReadInt32BE(at);
         at += 26;

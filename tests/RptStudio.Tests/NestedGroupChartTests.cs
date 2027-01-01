@@ -99,7 +99,17 @@ public sealed class NestedGroupChartTests
             printed.Warnings);
     }
 
-    private static byte[] Report(string function)
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task AdditionalDrawingOptionsKeepTheWarning(int option)
+    {
+        var printed = await PrintedReport.RenderAsync(Report("Sum", option), Rows);
+        Assert.Contains(printed.Warnings, w => w.Contains("MonthlyChart") && w.Contains("incomplete"));
+    }
+
+    private static byte[] Report(string function, int? drawingOption = null)
     {
         var doc = ReportDocument.Open(Table());
         doc = ReportDocument.Open(doc.InsertControl(new("", 2, "Field", "DetailDate", new(0, 0, 3000, 220))
@@ -121,12 +131,23 @@ public sealed class NestedGroupChartTests
             var source = records.Single(r => r.Tag == 284);
             var layout = records.Single(r => r.Tag == 289);
             var labels = NativeChart.Captions("ledger.id", [(Amount, function)]);
+            var definition = NativeChart.Definition(ChartTypes.Find("Bar")!, labels, 1, true);
+            if (drawingOption is int option)
+            {
+                // Skip the two style ordinals, captions, faces and axis settings.
+                int at = 2;
+                for (int i = 0; i < 16; i++)
+                    at += 4 + System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(definition.AsSpan(at));
+                at += 12 + 48 + 9 + 12;
+                Assert.Equal(0, definition[at + option]);
+                definition[at + option] = 1; // series colour, data labels or viewing angle
+            }
             // Source group zero, one pool-2 reference to the inner group's summary.
             int slot = records.Where(r => r.Tag == 127).ToList().FindIndex(r => r.Data is [.., 0, 1, 0, 2]);
             Assert.True(slot >= 0);
             return ContentsCodec.Encode([..payload[..source.StreamOffset], ..Frame(284, [0, 0, 1, 0, 1]),
                 ..Frame(287, [..Int32(0), ..UInt16(1), ..String($"{function} of {Amount}"), 2, ..UInt16(slot), ..Int32(2)]),
-                ..Frame(288, []), ..Frame(285, []), ..Frame(289, NativeChart.Definition(ChartTypes.Find("Bar")!, labels, 1, true)),
+                ..Frame(288, []), ..Frame(285, []), ..Frame(289, definition),
                 ..payload[(layout.StreamOffset + 8 + layout.Data.Length)..]], envelope);
         });
         var saved = ReportDocument.Open(report).Layout;
