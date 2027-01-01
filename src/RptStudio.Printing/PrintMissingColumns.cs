@@ -119,6 +119,9 @@ internal static partial class PrintMissingColumns
         internal IReadOnlySet<string> Fields(bool all, bool savedSelection)
         {
             var totals = report.Fields.OfType<RunningTotalField>().ToLookup(f => "#" + f.Name.TrimStart('#'), Names);
+            var captions = layout.Groups.Where(g => g.CaptionField != null)
+                .SelectMany(g => NativeGroupRecords.CaptionNames(g.Level).Select(name => KeyValuePair.Create(name, g.CaptionField!)))
+                .ToDictionary(Names);
             // The general parser drops the table of a total's field, and the second field of a weighted average.
             var inputs = layout.RunningTotals.ToLookup(t => "#" + t.Name, Names);
             foreach (string? selection in new[] { layout.Selections.Record, layout.Selections.Group }) Formula(new(selection ?? ""), true);
@@ -164,12 +167,17 @@ internal static partial class PrintMissingColumns
                     if (item.PrintedSummary?.Definition.Second is { } second) Field(second, true);
                     if (item.PlacedSummary is { } summary) Field(summary.Source, true);
                     else if (item.PrintedSummary?.Definition is { Source: { } source, Problem: null } && source.StartsWith('@')) Field(source, true);
-                    else if (item.Kind is "Field" or "BLOB field" && item.PlacedSpecial == null) Field(item.Binding, false);
+                    else if (item.Kind is "Field" or "BLOB field" && item.PlacedSpecial == null)
+                        Field(item.Binding is { } binding ? captions.GetValueOrDefault(binding, binding) : null, false);
+                    if (item.Kind == "Text" && item.TextElements == null && item.Text is { } text)
+                        foreach (var (name, sourceName) in captions)
+                            if (text.Contains("{" + name + "}", StringComparison.OrdinalIgnoreCase)) Field(sourceName, false);
                     foreach (var rule in item.AppliedFormatRules) Formula(rule.Expression, false);
                     if (item.StoredSuppression is { } suppression) Formula(suppression, false);
                     foreach (var element in item.TextElements ?? [])
                     {
-                        if (element.IsField && !PrintSpecialFields.IsName(element.Text.Trim('{', '}'))) Formula(new(element.Text), false);
+                        if (element.IsField && captions.TryGetValue(element.Text.Trim('{', '}'), out var caption)) Field(caption, false);
+                        else if (element.IsField && !PrintSpecialFields.IsName(element.Text.Trim('{', '}'))) Formula(new(element.Text), false);
                         foreach (var rule in element.FontRules) Formula(rule.Expression, false);
                     }
                 }
@@ -182,7 +190,13 @@ internal static partial class PrintMissingColumns
                 pending = [];
                 var checks = FormulaEngine.CheckFormulas(batch.Select(b => b.Formula).ToArray(), layout.Inputs?.Types ?? new Dictionary<string, int>(), layout.Functions);
                 for (int i = 0; i < batch.Length; i++)
+                {
                     foreach (var reference in checks[i].References) Field(reference.Name, batch[i].Decides || reference.Summary != null);
+                    foreach (var group in checks[i].Groups)
+                        if (PrintGroupNames.Matching(group, report) is [(_, var level)] &&
+                            layout.Groups.ElementAtOrDefault(level)?.CaptionField is { } caption)
+                            Field(caption, batch[i].Decides);
+                }
             }
             if (all) deciding.UnionWith(printed);
             return deciding;

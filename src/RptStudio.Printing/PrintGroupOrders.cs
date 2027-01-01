@@ -381,6 +381,7 @@ internal static partial class PrintGroupOrders
     /// <summary>The name of a group in a text or a chart. A number or a date that keeps its own group is named as in an ordinary group.</summary>
     internal static string Caption(GroupDefinition group)
     {
+        if (PrintGroupNames.Description(group) is { } description) return PrintTopN.Named(group, description);
         string name = PrintGroupNames.Caption(null, group);
         if (For(group) is not { Own: { } own } named)
             // The name of an interval is a text already.

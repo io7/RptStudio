@@ -30,6 +30,7 @@ internal sealed class PrintSpecialFields : IDisposable
     private readonly HashSet<string> used;
     private readonly RdlConverter converter = new();
     private readonly List<(Section Band, int Index, ReportObject Original)> objects = [];
+    private readonly List<(FormulaField Field, string Original)> formulas = [];
 
     private const string RdlType = "RptStudio.Printing.PrintSpecialFields";
     static PrintSpecialFields() => RdlEngineConfig.RegisterType(RdlType, typeof(PrintSpecialFields));
@@ -78,20 +79,22 @@ internal sealed class PrintSpecialFields : IDisposable
 
         bool Renamed(string source) => shared.Contains(source) || Value(source, layout, printed, null) != null || IsGroupNumber(source);
         // A text names a group that keeps its own number or date as an ordinary group does (see PrintGroupOrders.Caption).
-        var captions = report.Groups.Select((g, i) => (Group: g, Number: i + 1)).Where(g => PrintGroupOrders.For(g.Group)?.Own != null || PrintTopN.Gathers(g.Group))
-            .SelectMany(g => new[] { $"Group #{g.Number} Name", $"Group #{g.Number}" }.Select(n => KeyValuePair.Create(n, Caption(g.Group))))
+        PrintGroupNames.BindDescriptions(report, layout);
+        var captions = report.Groups.Select((g, i) => (Group: g, Level: i)).Where(g => PrintGroupOrders.For(g.Group)?.Own != null ||
+                PrintTopN.Gathers(g.Group) || PrintGroupNames.Description(g.Group) != null)
+            .Select(g => (g.Group, g.Level, Caption: PrintFieldNames.Convert(report, () => PrintGroupOrders.Caption(g.Group))!))
+            .SelectMany(g => NativeGroupRecords.CaptionNames(g.Level).Select(n => KeyValuePair.Create(n, (g.Group, g.Caption))))
             .ToDictionary(StringComparer.OrdinalIgnoreCase);
-        string Caption(GroupDefinition group) => PrintFieldNames.Convert(report, () => PrintGroupOrders.Caption(group))!;
         // Text names a parameter {?Name} and a formula {@Name}. Only a special field has a bare name.
         foreach (var section in report.Sections)
             for (int i = 0; i < section.Objects.Count; i++)
             {
                 // The field of a group prints the value of a record, and its name that of the one group past N.
                 if (section.Type is SectionType.GroupHeader or SectionType.GroupFooter or SectionType.Details && section.Objects[i] is FieldObject { SummaryFunction: null } name &&
-                    captions.GetValueOrDefault(name.FieldName.Trim()) is { } gathered && report.Groups.Any(g => PrintTopN.Gathers(g) && Caption(g) == gathered))
+                    captions.TryGetValue(name.FieldName.Trim(), out var gathered) && PrintTopN.Gathers(gathered.Group))
                     Replace(section, i, new FieldObject
                     {
-                        Name = name.Name, Bounds = name.Bounds, Format = name.Format, FieldName = "@" + Add(report, name.FieldName, gathered, records: true),
+                        Name = name.Name, Bounds = name.Bounds, Format = name.Format, FieldName = "@" + Add(report, name.FieldName, gathered.Caption, records: true),
                         SuppressOverride = name.SuppressOverride, SuppressFormula = name.SuppressFormula
                     });
                 if (section.Objects[i] is not TextObject text || !text.Text.Contains('{')) continue;
@@ -101,10 +104,11 @@ internal sealed class PrintSpecialFields : IDisposable
                 bool Fits() => fits ??= !ReferenceEquals(LinesByFont(converter, text).FirstOrDefault(), text);
                 var renamed = PrintRunningTotalNames.RenameFields(text, LongestName, source =>
                 {
-                    // A text with nothing but the name takes the format of its box. The converter looks for the fields of a page band,
-                    // so PrintGroupOrders.Rewrite names the groups in those.
+                    // A lone name takes the format of its box unless the group supplies a text description.
+                    // The converter looks for the fields of a page band, so leave those to it.
                     string? caption = section.Type is SectionType.GroupHeader or SectionType.GroupFooter or SectionType.Details &&
-                        text.Text.Length > source.Length + 2 ? captions.GetValueOrDefault(source.Trim()) : null;
+                        captions.TryGetValue(source.Trim(), out var entry) &&
+                        (text.Text.Length > source.Length + 2 || PrintGroupNames.Description(entry.Group) != null) ? entry.Caption : null;
                     if (caption == null && !Renamed(source)) return null;
                     if (names.TryGetValue(source, out string? known)) return known;
                     if (caption != null) return names[source] = "@" + Add(report, source, caption, NameInText(source, Fits()), records: true);
@@ -114,6 +118,33 @@ internal sealed class PrintSpecialFields : IDisposable
                 });
                 if (!ReferenceEquals(renamed, text)) Replace(section, i, renamed);
             }
+    }
+
+    // A formula with a total goes through the converter. There GroupName would
+    // read the raw key. Give just the call a temporary field, leaving the key of
+    // Sum and other group arguments alone.
+    internal void MarkGroupCalls(ReportDefinition report)
+    {
+        if (!report.Groups.Any(g => PrintGroupNames.Description(g) != null)) return;
+        var references = new Dictionary<GroupDefinition, string>();
+        foreach (var field in report.Fields.OfType<FormulaField>().Where(f =>
+            f.FormulaText.Contains("GroupName", StringComparison.OrdinalIgnoreCase)).ToArray())
+        {
+            string original = field.FormulaText;
+            string rewritten = FormulaCalls.Replace(original, field.Syntax == FormulaSyntax.Basic, call =>
+            {
+                if (!call.Name.Equals("GroupName", StringComparison.OrdinalIgnoreCase) ||
+                    call.Arguments is not [var argument] || FormulaCalls.Field(argument) is not { } source ||
+                    PrintGroupNames.Matching(new(source, ""), report) is not [(var group, _)] ||
+                    PrintGroupNames.Description(group) == null) return null;
+                if (!references.TryGetValue(group, out var reference))
+                    references[group] = reference = "{@" + Add(report, source, PrintGroupOrders.Caption(group), records: true) + "}";
+                return reference;
+            });
+            if (rewritten == original) continue;
+            formulas.Add((field, original));
+            field.FormulaText = rewritten;
+        }
     }
 
     internal static bool IsGroupNumber(string source) => source.Equals("Group Number", StringComparison.OrdinalIgnoreCase);
@@ -250,6 +281,7 @@ internal sealed class PrintSpecialFields : IDisposable
     public void Dispose()
     {
         foreach (var (band, index, original) in objects) band.Objects[index] = original;
+        foreach (var (field, original) in formulas) field.FormulaText = original;
         foreach (var (report, field) in fields) report.Fields.Remove(field);
     }
 

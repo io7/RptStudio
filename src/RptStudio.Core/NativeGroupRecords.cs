@@ -38,6 +38,11 @@ internal static class NativeGroupRecords
     internal static int IntervalOrdinal(string interval) => Array.IndexOf(AllIntervals, interval);
     internal static string? IntervalName(int ordinal) => (uint)ordinal < AllIntervals.Length ? AllIntervals[ordinal] : null;
     internal static string GroupName(int level) => FormattableString.Invariant($"Group #{level + 1} Name");
+    internal static string[] CaptionNames(int level)
+    {
+        string name = GroupName(level);
+        return [name, name[..^" Name".Length]];
+    }
     internal static string OrderName(int level) => FormattableString.Invariant($"Group #{level + 1} Order");
     private static readonly byte[] NoField = Reference("", 0, ushort.MaxValue);
     private static readonly byte[] Xml = Frame(337, []);

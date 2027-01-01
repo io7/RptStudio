@@ -14,6 +14,25 @@ internal static class PrintGroupNames
     [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "GroupNameExpression")]
     internal static extern string Caption(RdlConverter? _, GroupDefinition group);
 
+    // The native group-name formula describes a group. Never substitute it for the
+    // group expression, which also controls breaks, ranks and the scope of totals.
+    private static readonly ConditionalWeakTable<GroupDefinition, string> Descriptions = new();
+
+    internal static string? Description(GroupDefinition group) => Descriptions.TryGetValue(group, out var value) ? value : null;
+
+    internal static void BindDescriptions(ReportDefinition report, ReportLayout layout)
+    {
+        Dictionary<string, string>? columns = null;
+        foreach (var group in layout.Groups)
+        {
+            if (group.CaptionField is not { } source || group.Level >= report.Groups.Count) continue;
+            columns ??= PrintFieldNames.PrintColumns(report);
+            string reference = PrintFieldNames.Reference(report, source);
+            string column = columns.GetValueOrDefault(reference) ?? RdlConverter.SubreportRdlName("", reference[(reference.LastIndexOf('.') + 1)..]);
+            Descriptions.AddOrUpdate(report.Groups[group.Level], PrintTopN.Text($"Fields!{column}.Value"));
+        }
+    }
+
     internal static string MonthlyPattern =>
         MachineFormats.Current.ShortDatePattern is "M/d/yyyy" or "M'/'d'/'yyyy" ? "M'/'yyyy" : "yyyy-MM";
 
@@ -152,6 +171,7 @@ internal static class PrintGroupNames
         var grouping = groups[level].Element(ns + "Grouping");
         // A group selection names the groups before a top N gathers some.
         string Named(string own) => grouping != null && PrintTopN.IsGathered(definition, grouping) ? PrintTopN.Named(definition, own) : own;
+        if (Description(definition) is { } description) return Named(description);
         if (named is { Own: null }) return Named(PrintTopN.Text(name));
         var expression = grouping?.Element(ns + "GroupExpressions")?
             .Elements(ns + "GroupExpression").LastOrDefault()?.Value.TrimStart('=');

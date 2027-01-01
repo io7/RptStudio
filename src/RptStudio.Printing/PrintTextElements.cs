@@ -6,7 +6,6 @@ using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Majorsilence.Crystal.Converter;
 using Majorsilence.Crystal.Model;
-using Majorsilence.Crystal.Model.Fields;
 using Majorsilence.Crystal.Model.Objects;
 using RptStudio.Core;
 
@@ -207,15 +206,11 @@ internal sealed class PrintTextElements
         var fields = KnownFields(null, report);
         // Resolve the same qualified names as the converter. The DataField in
         // the XML can point to raw storage before Crystal's null conversion.
-        foreach (var (source, column) in GroupedColumns(null, report))
+        foreach (var (source, column) in PrintFieldNames.QualifiedColumns(report))
             fields.TryAdd(source, column);
-        var shadowed = ShadowedColumns(null, report);
-        if (shadowed.Count > 0)
-            foreach (var field in report.Fields.OfType<DatabaseField>())
-                if (shadowed.TryGetValue(RdlConverter.SubreportRdlName("", field.ColumnName), out var column))
-                    fields.TryAdd(field.TableName + "." + field.ColumnName, column);
         var parameters = ParameterNames(null, report);
-        var groups = report.Groups.Select((g, i) => KeyValuePair.Create($"Group #{i + 1} Name", PrintGroupOrders.Caption(g))).ToDictionary(StringComparer.OrdinalIgnoreCase);
+        var groups = report.Groups.SelectMany((g, i) => NativeGroupRecords.CaptionNames(i)
+            .Select(name => KeyValuePair.Create(name, PrintGroupOrders.Caption(g)))).ToDictionary(StringComparer.OrdinalIgnoreCase);
         var written = doc.Descendants(ns + "Textbox").ToLookup(IsForEmptyResult);
         var boxes = written[false].ToLookup(b => (string?)b.Attribute("Name"));
         var copies = written[true].ToLookup(b => ((string)b.Attribute("Name")!)[..^NoRows.Length]);
@@ -350,10 +345,6 @@ internal sealed class PrintTextElements
     private static extern ObjectFormat? HtmlBaseFormat(RdlConverter? _, TextObject source);
     [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "BuildKnownFieldsMap")]
     private static extern Dictionary<string, string> KnownFields(RdlConverter? _, ReportDefinition report);
-    [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "GroupedColumns")]
-    private static extern Dictionary<string, string> GroupedColumns(RdlConverter? _, ReportDefinition report);
-    [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "ShadowedColumns")]
-    private static extern Dictionary<string, string> ShadowedColumns(RdlConverter? _, ReportDefinition report);
     [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "BuildParameterMap")]
     private static extern Dictionary<string, string> ParameterNames(RdlConverter? _, ReportDefinition report);
     [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "ResolveTextWithFieldRefs")]
