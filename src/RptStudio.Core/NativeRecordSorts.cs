@@ -34,7 +34,10 @@ internal sealed class NativeRecordSorts
             records.Count(r => r.Tag == 112) != 1 || records.Count(r => r.Tag == 130) != 1 ||
             records.Count(r => r.Tag == 132) > 1) return null;
         var setup = records.First(r => r.Tag == 102);
-        int area = NativeSection.AreaCountOffset(setup);
+        // Validate the area count before trusting either of the two preceding words.
+        // A variable-width setup enum can otherwise shift both counts into padding.
+        int areas = records.Count(r => r.Tag is 130 or 132 or 134 or 136);
+        int area = NativeSection.AreaCountOffset(setup, areas);
         if (area < 4 || setup.Schema != 0x700 || part.Payload[setup.StreamOffset] != 0xf8) return null;
         int count = BinaryPrimitives.ReadUInt16BigEndian(setup.Data.AsSpan(area - 4));
         int ranked = BinaryPrimitives.ReadUInt16BigEndian(setup.Data.AsSpan(area - 2));

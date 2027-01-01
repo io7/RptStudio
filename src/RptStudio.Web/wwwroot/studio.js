@@ -469,7 +469,7 @@ async function setRecordSort(change) {
   try {
     current();
     const payload = {scope, ...change};
-    if (editorHost) await editorHost.setRecordSort(payload);
+    if (editorHost) await operation(() => editorHost.setRecordSort(payload));
     else await saveStructuralEdit({setRecordSort:payload}, scope, undefined, undefined, current);
   } catch (error) { notify(error.message, true); }
 }

@@ -42,7 +42,7 @@ internal sealed record NativeSection(int Header, byte Mask, int End)
         return sections;
     }
 
-    internal static int AreaCountOffset(TslvRecord setup, int? expected = null)
+    internal static int AreaCountOffset(TslvRecord setup, int expected)
     {
         int at = 0;
         for (int i = 0; i < 3; i++)
@@ -51,8 +51,7 @@ internal sealed record NativeSection(int Header, byte Mask, int End)
             at += setup.Data[at] < 0x80 ? 1 : 2;
         }
         at += 38; // Four margins and 22 fixed bytes follow the three variable-width enums.
-        if (at > setup.Data.Length - 2 || expected != null && BinaryPrimitives.ReadUInt16BigEndian(setup.Data.AsSpan(at)) != expected) return -1;
-        return at;
+        return at <= setup.Data.Length - 2 && BinaryPrimitives.ReadUInt16BigEndian(setup.Data.AsSpan(at)) == expected ? at : -1;
     }
 
     private static bool ValidHeaderLength(byte[] data)

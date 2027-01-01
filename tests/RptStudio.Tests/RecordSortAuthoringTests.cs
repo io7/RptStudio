@@ -95,6 +95,7 @@ public sealed class RecordSortAuthoringTests
 
     [Theory]
     [InlineData("count")]
+    [InlineData("areas")]
     [InlineData("slot")]
     [InlineData("schema")]
     public void UncertainRecordListsRemainReadableButCannotBeReshaped(string issue)
@@ -108,6 +109,7 @@ public sealed class RecordSortAuthoringTests
             int index = issue switch
             {
                 "count" => records.Single(r => r.Tag == 102).StreamOffset + 8 + 38,
+                "areas" => records.Single(r => r.Tag == 102).StreamOffset + 8 + 42,
                 "slot" => key.StreamOffset + 8 + key.Data.Length - 2,
                 _ => key.StreamOffset + 3
             };
@@ -118,6 +120,21 @@ public sealed class RecordSortAuthoringTests
         Assert.Null(doc.Layout.RecordSortFields);
         Assert.Equal(broken, doc.SaveDesign(new()));
         Assert.Throws<ArgumentException>(() => doc.SetRecordSort(new("", "Remove", "ledger.id", ":s0")));
+    }
+
+    [Fact]
+    public void AShiftedSetupHeaderCannotTurnPaddingIntoTheFirstSortCount()
+    {
+        var bytes = ReplaceContents(Table(), "", envelope =>
+        {
+            byte[] payload = ContentsCodec.Decode(envelope);
+            int start = TslvReader.ReadAll(payload).Single(r => r.Tag == 102).StreamOffset + 8;
+            payload[start] ^= 0x80;
+            return ContentsCodec.Encode(payload, envelope);
+        });
+        var doc = ReportDocument.Open(bytes);
+        Assert.Null(doc.Layout.RecordSortFields);
+        Assert.Throws<ArgumentException>(() => doc.SetRecordSort(new("", "Add", "ledger.id")));
     }
 
     [Fact]

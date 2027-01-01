@@ -29,7 +29,11 @@ async function testRecordSorts({openFile,saveFile,closeFile,history}, workspace)
   await add(name);
   await expectOrder(account, name);
   await view.getByLabel('Sort direction for ' + name).selectOption('Descending');
-  await byName('Move ' + name + ' up').click();
+  const locked = await byName('Move ' + name + ' up').evaluate(button => {
+    button.click();
+    return document.querySelector('#workspace').inert;
+  });
+  assert.ok(locked, 'A second edit could interrupt the sort change');
   await expectOrder(name, account);
   await history('Undo');
   await expectOrder(account, name);
