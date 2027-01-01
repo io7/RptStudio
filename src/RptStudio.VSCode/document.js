@@ -241,6 +241,9 @@ class Report {
   setRunningTotal(change, selection, epoch, token) {
     return this.structuralEdit({setRunningTotal:change}, epoch, token, change.scope, {...selection, scope:change.scope});
   }
+  setRecordSort(change, epoch, token) {
+    return this.structuralEdit({setRecordSort:change}, epoch, token, change.scope, {scope:change.scope});
+  }
   setGroupOrder(change, epoch, token) {
     return this.structuralEdit({setGroupOrder:change}, epoch, token, change.scope, {scope:change.scope, group:change.group});
   }

@@ -59,6 +59,7 @@ internal sealed class TemplateLayout
     [DataMember] public TemplateGroup[] Groups { get; set; } = Array.Empty<TemplateGroup>();
     // Null when the design defines no record or summary sort.
     [DataMember] public TemplateRecordSortList? RecordSorts { get; set; }
+    [DataMember] public string[]? RecordSortFields { get; set; }
     [DataMember] public TemplateSection[] Sections { get; set; } = Array.Empty<TemplateSection>();
 }
 

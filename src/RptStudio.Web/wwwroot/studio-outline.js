@@ -2,7 +2,7 @@
 // Sort Order and Parameter Fields.
 export function createOutlineBuilders({
   state, element, authoring, databaseFieldItems, parameterItems, runningTotalItems, recordSortOrders,
-  groupDatabaseFields, openRunningTotal, openRunningTotalFields, openParameterFields, updateActions
+  groupDatabaseFields, openRunningTotal, openRunningTotalFields, openParameterFields, updateActions, setRecordSort
 }) {
   const sortKinds = {Group:"Group", Summary:"Summary", Database:"Database field", Formula:"Formula", Record:"Record sort"};
 
@@ -89,12 +89,15 @@ export function createOutlineBuilders({
   }
 
   // The sort keys this scope's design defines, groups first by level, then record sorts in stored order.
-  function recordSortOutline({keys, unreadable}) {
+  function recordSortOutline(sorts, fields) {
+    const {keys = [], unreadable} = sorts ?? {};
+    const editable = keys.filter(k => k.canEditDirection && k.id);
     const group = element("details", undefined, "record-sort-outline"), heading = element("summary", "Sort Order");
     heading.append(element("span", String(keys.length)));
     group.append(heading);
     group.open = true;
-    const note = element("p", "Saved rows may have a different order.", "record-sort-note");
+    const note = element("p", fields ? "Groups come first. Each field breaks ties in the previous fields." :
+      "Saved rows may have a different order.", "record-sort-note");
     note.id = "record-sort-note";
     const list = element("ol", undefined, "record-sort-list");
     list.tabIndex = 0;
@@ -121,6 +124,20 @@ export function createOutlineBuilders({
           updateActions();
         };
         item.append(select);
+        if (fields && !state.preview) {
+          const actions = element("div", undefined, "record-sort-actions");
+          const index = editable.findIndex(k => k.id === id);
+          for (const action of ["Up", "Down", "Remove"]) {
+            const button = element("button", action);
+            button.type = "button";
+            button.setAttribute("aria-label", action === "Remove" ? "Remove sort on " + field :
+              "Move " + field + " " + action.toLowerCase());
+            button.disabled = (action === "Up" && index === 0) || (action === "Down" && index === editable.length - 1);
+            button.onclick = () => setRecordSort({action, field, id});
+            actions.append(button);
+          }
+          item.append(actions);
+        }
       }
       if (rankedBy) item.append(element("div", "Ranked by " + rankedBy));
       item.title = [field, order, rankedBy].filter(Boolean).join(" · ");
@@ -128,6 +145,17 @@ export function createOutlineBuilders({
     }
     group.append(note);
     if (keys.length) group.append(list);
+    if (fields?.length && !state.preview) {
+      const add = element("div", undefined, "record-sort-add");
+      const field = element("select");
+      field.setAttribute("aria-label", "New sort field");
+      for (const name of fields) field.add(new Option(name, name));
+      const button = element("button", "Add sort");
+      button.type = "button";
+      button.onclick = () => setRecordSort({action:"Add", field:field.value});
+      add.append(field, button);
+      group.append(add);
+    }
     if (unreadable) group.append(element("p", `Could not read ${unreadable} stored sort ${unreadable === 1 ? "entry" : "entries"}.`, "record-sort-note"));
     return group;
   }

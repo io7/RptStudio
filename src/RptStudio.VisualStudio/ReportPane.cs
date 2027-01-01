@@ -41,7 +41,7 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
         ThreadHelper.ThrowIfNotOnUIThread();
         this.site = site;
         Content = surface = new TemplateView(QueryEdit, NotifyDirty, CaptureRevision, PreviewGridAsync, PreviewRowAsync, CheckSuppressAsync, CheckFormatAsync,
-            InsertControl, InsertGroup, InsertCrossTab, InsertGroupSummary, DeleteControl, SetDrawingDestination, SetSubreportLinks, SetPictureBinding, s => EngineClient.CheckScriptAsync(Working, s), SetScript, InspectFormatAsync, CheckObjectFormatAsync, SetObjectFormat, InspectTextAsync, SetTextContent, SetPrintDateAndTime, SetParameter, InsertRunningTotal, SetRunningTotal, SetGroupOrder, PrintAsync, () => moniker);
+            InsertControl, InsertGroup, InsertCrossTab, InsertGroupSummary, DeleteControl, SetDrawingDestination, SetSubreportLinks, SetPictureBinding, s => EngineClient.CheckScriptAsync(Working, s), SetScript, InspectFormatAsync, CheckObjectFormatAsync, SetObjectFormat, InspectTextAsync, SetTextContent, SetPrintDateAndTime, SetParameter, InsertRunningTotal, SetRunningTotal, SetGroupOrder, SetRecordSort, PrintAsync, () => moniker);
         surface.BindCompatibility(site);
         surface.HistoryStepped += SettleHistoryStep;
     }
@@ -429,6 +429,12 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
             keep ? surface.Selection.Control : null, selectGroup: surface.Selection.Group, formatIndex: placement, focusOutline: false,
             reportError: message => error = message, skipIfUnchanged: true);
         return changed ? null : error ?? "The report could not be changed. Check write access and try again.";
+    }
+
+    private bool SetRecordSort(TemplateRecordSortChange change)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        return ChangeControl((bytes, pending) => EngineClient.SaveAsync(bytes, pending, recordSort: change), null);
     }
 
     private string? SetGroupOrder(TemplateGroupOrderChange change)

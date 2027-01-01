@@ -60,7 +60,8 @@ internal sealed partial class TemplateView : UserControl
         Func<TemplateObjectFormat, bool> setObjectFormat, Func<TemplateTextTarget, Task<TemplateTextEditor>> inspectText,
         Func<TemplateTextContent, string?> setTextContent, Func<TemplatePrintDateAndTime, bool> setPrintDateAndTime,
         Func<TemplateParameterChange, string?> setParameter, Func<TemplateNewRunningTotal, string?> insertRunningTotal,
-        Func<TemplateRunningTotalChange, string?> setRunningTotal, Func<TemplateGroupOrderChange, string?> setGroupOrder, RenderPreview print, Func<string> reportPath)
+        Func<TemplateRunningTotalChange, string?> setRunningTotal, Func<TemplateGroupOrderChange, string?> setGroupOrder,
+        Func<TemplateRecordSortChange, bool> setRecordSort, RenderPreview print, Func<string> reportPath)
     {
         this.previewGrid = previewGrid;
         this.previewRow = previewRow;
@@ -87,6 +88,7 @@ internal sealed partial class TemplateView : UserControl
         this.insertRunningTotal = insertRunningTotal;
         this.setRunningTotal = setRunningTotal;
         this.setGroupOrder = setGroupOrder;
+        this.setRecordSort = setRecordSort;
         ThemedDialogStyleLoader.SetUseDefaultThemedDialogStyles(this, true);
         SetResourceReference(BackgroundProperty, EnvironmentColors.ToolWindowBackgroundBrushKey);
         SetResourceReference(ForegroundProperty, EnvironmentColors.ToolWindowTextBrushKey);
@@ -828,6 +830,7 @@ internal sealed partial class TemplateView : UserControl
         readOnly = false;
         UpdateToolbar(current);
         SyncDatabaseFieldsOutline(current);
+        if (addSortPanel != null) addSortPanel.IsEnabled = true;
         Select(selected, selectedGroup, selectedSection, selectedRecordSort);
     }
 

@@ -360,7 +360,8 @@ export function createReportRenderer({
     if (databaseFields.length) tree.append(outlineBuilders.databaseFieldOutline(databaseFields));
     if (layout.parameterDefinitions) tree.append(outlineBuilders.parameterOutline(layout.parameterDefinitions));
     if (layout.runningTotalOptions || layout.runningTotals?.length) tree.append(outlineBuilders.runningTotalOutline());
-    if (layout.recordSorts) tree.append(outlineBuilders.recordSortOutline(layout.recordSorts));
+    if (layout.recordSorts || layout.recordSortFields?.length)
+      tree.append(outlineBuilders.recordSortOutline(layout.recordSorts, layout.recordSortFields));
     // Draw a clipped portion in each section so the rule never paints over a section title.
     for (const {item, obj, box, first, rowFill} of spanning) {
       const last = obj.stroke.endSection, top = starts[first] + box.top / 15;

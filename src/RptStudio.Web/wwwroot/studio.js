@@ -202,7 +202,7 @@ const authoring = editorHost?.createCanvas({
 
 const outlineBuilders = createOutlineBuilders({
   state, element, authoring, databaseFieldItems, parameterItems, runningTotalItems, recordSortOrders,
-  groupDatabaseFields, openRunningTotal, openRunningTotalFields, openParameterFields, updateActions
+  groupDatabaseFields, openRunningTotal, openRunningTotalFields, openParameterFields, updateActions, setRecordSort
 });
 
 const renderer = createReportRenderer({
@@ -457,6 +457,21 @@ async function setRunningTotal(change, revision) {
   const payload = change.action === "Edit" && change.definition ? {...change, definition:{scope:change.scope, ...change.definition}} : change;
   if (editorHost) await editorHost.setRunningTotal(payload, {scope:change.scope, id, ...target});
   else await saveStructuralEdit({setRunningTotal:payload}, change.scope, id, target, current);
+}
+
+async function setRecordSort(change) {
+  if (state.busy || state.preview) return;
+  const scope = byId("scope").value, revision = docs.get("")?.revision;
+  const current = () => {
+    if (docs.get("")?.revision !== revision || byId("scope").value !== scope || !docs.has(scope))
+      throw new Error("The report changed. Select the sort again.");
+  };
+  try {
+    current();
+    const payload = {scope, ...change};
+    if (editorHost) await operation(() => editorHost.setRecordSort(payload));
+    else await saveStructuralEdit({setRecordSort:payload}, scope, undefined, undefined, current);
+  } catch (error) { notify(error.message, true); }
 }
 
 // A pending direction is saved with the new order, which then replaces it.
