@@ -1,5 +1,7 @@
 using System.Text.Json;
+using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Parser.Chunks;
+using OpenMcdf;
 using RptStudio.Core;
 using RptStudio.Printing;
 using Xunit;
@@ -43,6 +45,37 @@ public sealed class ChartWarningTests
                 ..Frame(288, []), ..Frame(285, []), ..Frame(289, NativeChart.Definition(type, labels, 1, false)),
                 ..payload[(layout.StreamOffset + 8 + layout.Data.Length)..]], envelope);
         });
+    }
+
+    [Fact]
+    public void OnlyOneVerifiedMonthlySeriesSuppliesTheQualifiedSumField()
+    {
+        var bytes = ChartReport(false, true);
+        using var source = RootStorage.Open(new MemoryStream(bytes));
+        using var projection = RootStorage.Create(new MemoryStream(), OpenMcdf.Version.V3);
+        int expanded = 0, parts = 0, schema = ReportDocument.MaxFileSize, pictures = ReportDocument.MaxFileSize;
+        var part = ReportDefinitionPart.Read(source, projection, "", 0, bytes.Length, ref expanded, ref parts, ref schema, ref pictures);
+        var chart = part.Controls.Single(c => c.Chart != null);
+
+        // Supply the parsed group conditions independently of the chart's stored series.
+        string? Read(GroupCondition interval)
+        {
+            var report = new ReportDefinition { Groups = [new() { Level = 0 }, new() { Level = 1, Condition = interval }] };
+            var definition = NativeReportFields.Read(part, report).Chart(chart)!;
+            Assert.True(definition.NestedSeries);
+            return definition.NestedSumField;
+        }
+
+        Assert.Equal("Sales.Planned", Read(GroupCondition.Monthly));
+        Assert.Null(Read(GroupCondition.Quarterly));
+        var series = part.Records.Single(r => r.Tag == 287);
+        int end = part.Records.FindIndex(r => r.Tag == 288);
+        var saved = part.Records[end];
+        part.Records[end] = series;
+        Assert.Null(Read(GroupCondition.Monthly));
+        part.Records[end] = saved;
+        series.Data[6 + 4] = (byte)'X'; // Stale caption, same summary slot.
+        Assert.Null(Read(GroupCondition.Monthly));
     }
 
     [Fact]

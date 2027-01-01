@@ -21,6 +21,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
 
     private readonly List<string> warnings = [];
     private readonly HashSet<string> missingData = [];
+    private readonly HashSet<LayoutObject> drawnCharts = new(ReferenceEqualityComparer.Instance);
     private readonly SubreportCompilation compilation = new();
     private string? childError;
     private PrintConditionalFormats.Plan? recordErrors;
@@ -51,7 +52,8 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
             if ((childError ?? plan.Variables?.DivisionError) is { } error) throw new ArgumentException(error);
             matrixFormats.ThrowIfError();
             byte[] bytes = FinishPdf((MemoryStream)output.GetStream(), pagination.Patterns.Active || pagination.Sheets.HasHairlines, PrintedReport.MaxPdfSize);
-            return new(bytes, [.. warnings.Concat(matrixFormats.Warnings).Concat(calls.Problems).Concat(missingData).Distinct()]) { Links = links };
+            var graphics = layout == null ? [] : PrintGraphicWarnings.Read(layout, drawnCharts);
+            return new(bytes, [.. warnings.Concat(matrixFormats.Warnings).Concat(calls.Problems).Concat(missingData).Distinct(), .. graphics]) { Links = links };
         }
         // A subreport the engine could not compile fails only where it prints: a hidden one, or one
         // that is never reached, prints as before.
@@ -353,6 +355,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
             if (ordered != null)
                 rows = await ordered.ApplyAsync(report, runningTotals?.WithColumns(mainRdl) ?? mainRdl, rows, parms, overrides.Parameters, printClock, warnings, own: rows != prepared);
             if (runningTotals != null) printRdl = await runningTotals.RewriteAsync(printRdl, warnings);
+            printRdl = await PrintNestedChart.ApplyAsync(printModel, layout, mainRdl, printRdl, rows, parms, drawnCharts);
             var charted = PrintChartPalette.NeedsSelection(printModel, layout)
                 ? await SelectionProbe.SelectedIndicesAsync(mainRdl, rows, parms) : null;
             printRdl = PrintChartPalette.Apply(printModel, printRdl, rows, layout, charted);

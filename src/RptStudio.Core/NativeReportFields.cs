@@ -22,9 +22,10 @@ internal sealed class NativeReportFields
     private readonly Dictionary<int, string> summarySources = [];
     private readonly Dictionary<int, string> mapValues = [];
     internal string? MapValue(ControlRecord map) => mapValues.GetValueOrDefault(map.Start);
-    private readonly HashSet<int> nestedCharts = [];
+    private readonly Dictionary<int, string?> nestedCharts = [];
     internal ChartDefinition? Chart(ControlRecord control) =>
-        control.Chart is { } chart && nestedCharts.Contains(control.Start) ? chart with { NestedSeries = true } : control.Chart;
+        control.Chart is { } chart && nestedCharts.TryGetValue(control.Start, out var field)
+            ? chart with { NestedSeries = true, NestedSumField = field } : control.Chart;
     private readonly Dictionary<int, PrintedSummary> printedSummaries = [];
     private readonly Dictionary<int, byte> summaryTypes = [];
     internal byte? SummaryType(int slot) => summaryTypes.TryGetValue(slot, out var type) ? type : null;
@@ -100,20 +101,30 @@ internal sealed class NativeReportFields
             summaries[value.Slot] is not { Schema: 0x700 } entry ||
             !NativeDatabaseFields.Nested(entry.Data, 126, out var body) ||
             entry.Data.AsSpan(8 + body.Length) is not [0, 1, 0, var number] || number != group + 1 ||
-            NativeSummaryDefinition.Read(body) is not { Name.Length: 0, Operation: 0, Parameter: 0, ShareOf: null, GridShare: 0,
-                Hierarchical: false, Summarized.Pool: 0, Secondary: { Name.Length: 0, Pool: 0, Slot: ushort.MaxValue } } sum ||
-            part.DatabaseFields.FindDeclared(sum.Summarized.Name) is not { NativeType.Type: <= 7 } source ||
-            source.Slot != sum.Summarized.Slot || value.Name != "Sum of " + source.Source)
+            SumSource(part, value, body) == null)
             return null;
         return value.Name;
     }
 
+    private static string? SumSource(ReportDefinitionPart part, NativeSummaryDefinition.Reference value, byte[] body)
+    {
+        if (NativeSummaryDefinition.Read(body) is not { Name.Length: 0, Operation: 0, Parameter: 0, ShareOf: null, GridShare: 0,
+                Hierarchical: false, Summarized.Pool: 0, Secondary: { Name.Length: 0, Pool: 0, Slot: ushort.MaxValue } } sum ||
+            part.DatabaseFields.FindDeclared(sum.Summarized.Name) is not { NativeType.Type: <= 7 } source ||
+            source.Slot != sum.Summarized.Slot || value.Name != "Sum of " + source.Source)
+            return null;
+        return source.Source;
+    }
+
     // A group chart can draw one series for each subgroup. Check the group of the
     // referenced summary itself, since its caption can be identical at every level.
-    private static bool NestedSeries(ReportDefinitionPart part, ControlRecord chart, TslvRecord[] summaries, int groupCount)
+    private static bool NestedSeries(ReportDefinitionPart part, ControlRecord chart, TslvRecord[] summaries,
+        ReportDefinition report, out string? sumField)
     {
+        sumField = null;
         if (chart.Chart?.ReportGroupIndex is not { } outer) return false;
-        foreach (var record in part.Records.GetRange(chart.Start + 2, chart.End - chart.Start - 2))
+        var records = part.Records.GetRange(chart.Start + 2, chart.End - chart.Start - 2);
+        foreach (var record in records)
         {
             int at = 6;
             if (record is not { Tag: 287, Schema: 0x700, Data: [_, _, 0, 0, 0, 1, ..] } ||
@@ -123,7 +134,17 @@ internal sealed class NativeReportFields
                 !NativeDatabaseFields.Nested(summary.Data, 126, out var body) ||
                 summary.Data.AsSpan(8 + body.Length) is not [0, 1, var high, var low]) continue;
             int level = (high << 8) | low;
-            if (level > outer + 1 && level <= groupCount && record.ReadInt32BE(at) == level) return true;
+            if (level <= outer + 1 || level > report.Groups.Count || record.ReadInt32BE(at) != level) continue;
+
+            // Keep detecting nested charts for warnings even when the series cannot be drawn.
+            // Group indices start at zero, but both the series and summary store one-based levels.
+            if (chart.Chart is { StyleCode: 0, Subtype: 0, ReportGroupIndex: 0 } && level == 2 &&
+                report.Groups is [{ Level: 0 }, { Level: 1, Condition: GroupCondition.Monthly }, ..] &&
+                records.Where(r => r.Tag is 284 or 287 or 288 or 285 or 229 or 127).ToArray() is
+                    [{ Tag: 284, Schema: 0x700, Data: [0, 0, 1, 0, _] }, { Tag: 287, Data: [0, 0, ..] }, { Tag: 288 }, { Tag: 285 }] &&
+                SumSource(part, reference, body) is { } source && PrintedSummary.PrintReads(source))
+                sumField = source;
+            return true;
         }
         return false;
     }
@@ -151,7 +172,7 @@ internal sealed class NativeReportFields
         if (summaries.Length > 0 && summaries.Length == BinaryPrimitives.ReadUInt16BigEndian(census.AsSpan(8)))
         {
             foreach (var chart in part.Controls.Where(c => c.Chart?.ReportGroupIndex != null))
-                if (NestedSeries(part, chart, summaries, report.Groups.Count)) result.nestedCharts.Add(chart.Start);
+                if (NestedSeries(part, chart, summaries, report, out var field)) result.nestedCharts.Add(chart.Start, field);
             foreach (var map in part.Controls.Where(c => c.Kind == "Map"))
                 if (ReadMapValue(part, map, summaries, report) is { } value)
                     result.mapValues.Add(map.Start, value);

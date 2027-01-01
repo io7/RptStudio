@@ -4,7 +4,7 @@ namespace RptStudio.Core;
 
 // Legend position 0 is at the right. Text sizes are in the drawing template.
 internal sealed record ChartAppearance(bool ShowLegend, int LegendPosition, bool CategoryGrid, bool ValueGrid,
-    ReportFont Title, ReportFont CategoryTitle, ReportFont ValueTitle, ReportFont Legend, ReportFont Labels);
+    ReportFont Title, ReportFont CategoryTitle, ReportFont ValueTitle, ReportFont Legend, ReportFont Labels, bool AutomaticColumns);
 
 public sealed record ChartDefinition(int StyleCode, int Subtype, string Family, string Title,
     string Subtitle, string CategoryAxis, string ValueAxis)
@@ -13,6 +13,8 @@ public sealed record ChartDefinition(int StyleCode, int Subtype, string Family, 
     internal string? FormulaSeries { get; private init; }
     internal byte? ReportGroupIndex { get; init; }
     internal bool NestedSeries { get; init; }
+    // Qualified database input of a single monthly subgroup Sum, when verified.
+    internal string? NestedSumField { get; init; }
     internal string[] CategoryFields { get; private init; } = [];
     internal IEnumerable<string> FormulaInputs => CategoryFields.Where(name => name.StartsWith('@'))
         .Concat(FormulaSeries == null ? [] : [FormulaSeries]);
@@ -79,6 +81,7 @@ public sealed record ChartDefinition(int StyleCode, int Subtype, string Family, 
     // What the editors say about printing this chart.
     [System.Text.Json.Serialization.JsonIgnore]
     internal string Printing => ChartTypes.NotPrinted.Contains(Family) ? "Not printed yet"
+        : NestedSumField != null ? "Monthly Top N sums use a logarithmic scale when supported. Check the PDF warnings."
         : NestedSeries ? "Group levels may be missing from the print"
         : Type != null && Data?.Editable == true ? "Printed by RptStudio" : "Printed by the report engine";
     private int WritableText { get; init; }
@@ -173,6 +176,7 @@ public sealed record ChartDefinition(int StyleCode, int Subtype, string Family, 
         at += 2; // legend flags
         int legendPosition = record.ReadOrdinal(ref at);
         if (legendPosition < 0) return (subtitle, footnote, null);
+        bool vertical = record.Data.Length >= at + 2 && record.ReadInt16BE(at) == 1;
         at += 2; // bar orientation
         if (!Ordinals(style is 3 or 4 ? 5 : 3)) return (subtitle, footnote, null); // bar and marker sizes, pie settings
         int categoryGrid = record.ReadOrdinal(ref at);
@@ -180,9 +184,14 @@ public sealed record ChartDefinition(int StyleCode, int Subtype, string Family, 
         int valueGrid = record.ReadOrdinal(ref at);
         if (valueGrid < 0 || !Ordinals(1)) return (subtitle, footnote, null);
         at += 48; // three axis ranges
+        int settings = at;
         if (!Ordinals(9)) return (subtitle, footnote, null); // formats, automatic ranges and division methods
+        bool automaticColumns = vertical && record.Data.AsSpan(settings, at - settings) is [0, 0, 0, 1, 1, 1, 0, 0, 0];
         at += 12; // division counts
-        if (!Ordinals(style is 5 or 6 ? 4 : 3)) return (subtitle, footnote, null); // color, labels and optional viewing angle
+        int drawing = at;
+        if (!Ordinals(style is 5 or 6 ? 4 : 3)) return (subtitle, footnote, null);
+        // The monthly plot uses the template palette, no data labels and a flat view.
+        automaticColumns &= record.Data.AsSpan(drawing, at - drawing) is [0, 0, 0];
         // The drawing template's stream number, then 22 bytes.
         if (record.Data.Length - at >= 4) template = record.ReadInt32BE(at);
         at += 26;
@@ -202,7 +211,7 @@ public sealed record ChartDefinition(int StyleCode, int Subtype, string Family, 
         ReportFont Lettered(int face, int offset, int italicOffset = 2) =>
             ReadStyle(new(faces[face] ?? "Arial", 0, false, false, false, false), offset, italicOffset);
         var appearance = new ChartAppearance(showLegend, legendPosition, categoryGrid is 2 or 3, valueGrid is 2 or 3,
-            Lettered(0, 0), Lettered(3, 15, 3), Lettered(4, 21), Lettered(6, 31), Lettered(7, 36));
+            Lettered(0, 0), Lettered(3, 15, 3), Lettered(4, 21), Lettered(6, 31), Lettered(7, 36), automaticColumns);
         return (ReadStyle(subtitle, 5), ReadStyle(footnote, 10), appearance);
     }
 

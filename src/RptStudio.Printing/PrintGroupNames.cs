@@ -16,9 +16,11 @@ internal static class PrintGroupNames
 
     // The native group-name formula describes a group. Never substitute it for the
     // group expression, which also controls breaks, ranks and the scope of totals.
-    private static readonly ConditionalWeakTable<GroupDefinition, string> Descriptions = new();
+    private sealed record GroupDescription(string Field, string Expression);
+    private static readonly ConditionalWeakTable<GroupDefinition, GroupDescription> Descriptions = new();
 
-    internal static string? Description(GroupDefinition group) => Descriptions.TryGetValue(group, out var value) ? value : null;
+    internal static string? Description(GroupDefinition group) => Descriptions.TryGetValue(group, out var value) ? value.Expression : null;
+    internal static string? DescriptionField(GroupDefinition group) => Descriptions.TryGetValue(group, out var value) ? value.Field : null;
 
     internal static void BindDescriptions(ReportDefinition report, ReportLayout layout)
     {
@@ -29,7 +31,7 @@ internal static class PrintGroupNames
             columns ??= PrintFieldNames.PrintColumns(report);
             string reference = PrintFieldNames.Reference(report, source);
             string column = columns.GetValueOrDefault(reference) ?? RdlConverter.SubreportRdlName("", reference[(reference.LastIndexOf('.') + 1)..]);
-            Descriptions.AddOrUpdate(report.Groups[group.Level], PrintTopN.Text($"Fields!{column}.Value"));
+            Descriptions.AddOrUpdate(report.Groups[group.Level], new(source, PrintTopN.Text($"Fields!{column}.Value")));
         }
     }
 
