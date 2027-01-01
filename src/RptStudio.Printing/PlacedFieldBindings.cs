@@ -74,6 +74,8 @@ internal static class PlacedFieldBindings
     {
         var shared = SharedColumns(report);
         var bindings = new Bindings(report);
+        foreach (var group in layout.Groups)
+            if (group.CaptionField is { } source) bindings.Register(source, shared);
         foreach (var band in layout.Sections)
         {
             var objects = report.Sections[band.FileIndex].Objects;

@@ -106,8 +106,10 @@ internal static class PlacedSpecialFields
     private static ReportLayout GroupCaptions(ReportLayout layout, ReportDefinition report)
     {
         if (!layout.Groups.Any(g => g.CaptionField != null)) return layout;
-        var captions = layout.Groups.Where(g => g.CaptionField != null && g.Ranking is not { Count: > 0, Discard: false })
-            .ToDictionary(g => NativeGroupRecords.GroupName(g.Level), g => g.CaptionField!);
+        var captions = layout.Groups.Where(g => g.CaptionField != null &&
+                g.Ranking is not { Count: > 0, Discard: false, Source: not GroupRanking.Origin.None })
+            .SelectMany(g => NativeGroupRecords.CaptionNames(g.Level).Select(name => KeyValuePair.Create(name, g.CaptionField!)))
+            .ToDictionary(StringComparer.Ordinal);
         return layout with { Sections = layout.Sections.Select(b => b with
             { Objects = b.Objects.Select(o => Place(b.FileIndex, o)).ToArray() }).ToArray() };
 

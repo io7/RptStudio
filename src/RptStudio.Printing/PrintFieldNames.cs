@@ -135,6 +135,27 @@ internal sealed class PrintFieldNames
     internal static string Reference(ReportDefinition report, string source) =>
         Chosen.TryGetValue(report, out var names) ? names.Find(source) ?? source : source;
 
+    // A later table's column, or a column with the name of a formula, can have
+    // its own dataset field. Use the same qualified references for captions and
+    // formatted text as the converter uses for formulas.
+    internal static Dictionary<string, string> QualifiedColumns(ReportDefinition report)
+    {
+        var columns = GroupedColumns(null, report);
+        var shadowed = ShadowedColumns(null, report);
+        if (shadowed.Count > 0)
+            foreach (var field in report.Fields.OfType<DatabaseField>())
+                if (shadowed.TryGetValue(Key(field.ColumnName), out var column))
+                    columns.TryAdd(field.TableName + "." + field.ColumnName, column);
+        return columns;
+    }
+
+    internal static Dictionary<string, string> PrintColumns(ReportDefinition report) => Run(report, () => QualifiedColumns(report));
+
+    [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "GroupedColumns")]
+    private static extern Dictionary<string, string> GroupedColumns(RdlConverter? _, ReportDefinition report);
+    [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "ShadowedColumns")]
+    private static extern Dictionary<string, string> ShadowedColumns(RdlConverter? _, ReportDefinition report);
+
     /// <summary>Formula text for a call of the converter outside Convert. Its result goes through QuotedText.Restore.</summary>
     internal static string Text(ReportDefinition? report, string text, bool basic = false)
     {
