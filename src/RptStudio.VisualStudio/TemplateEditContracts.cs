@@ -163,6 +163,7 @@ internal sealed class TemplateRecordSortChange
 }
 
 // The order of an existing group: Ascending, Descending, Specified (named groups) or Formula.
+// Top or Bottom, with a rank count, changes a ranking that the group already has.
 [DataContract]
 internal sealed class TemplateGroupOrderChange
 {
@@ -180,6 +181,7 @@ internal sealed class TemplateGroupOrderDetails
     [DataMember(EmitDefaultValue = false)] public string? OthersName { get; set; }
     [DataMember(EmitDefaultValue = false)] public string? Formula { get; set; }
     [DataMember(EmitDefaultValue = false)] public string? Syntax { get; set; }
+    [DataMember(EmitDefaultValue = false)] public int? RankCount { get; set; }
 }
 
 [DataContract]

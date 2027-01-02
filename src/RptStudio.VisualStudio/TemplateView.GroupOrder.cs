@@ -28,6 +28,8 @@ internal sealed partial class TemplateView
     };
     private readonly Func<TemplateGroupOrderChange, string?> setGroupOrder;
     private readonly Button changeGroupOrder = new() { Content = "_Specified order or formula…", HorizontalAlignment = HorizontalAlignment.Left, Padding = new Thickness(8, 2, 8, 2), Margin = new Thickness(0, 4, 0, 4) };
+    private const int MaximumRankCount = 32767;
+    private readonly Button changeGroupRanking = new() { Content = "_Top N or Bottom N…", HorizontalAlignment = HorizontalAlignment.Left, Padding = new Thickness(8, 2, 8, 2), Margin = new Thickness(0, 4, 0, 4) };
 
     private sealed class NamedGroupRow
     {
@@ -245,5 +247,62 @@ internal sealed partial class TemplateView
         window.ContentRendered += (_, _) => choice.Focus();
         window.ShowDialog();
         changeGroupOrder.Focus();
+    }
+
+    // Top or Bottom for a ranking that can change in place. A count that does not match the order
+    // shown for the group leaves the ranking read-only.
+    private static string? EditableRankDirection(TemplateGroup group)
+    {
+        if (group.EditableRankCount is not { } count || count < 1 || count > MaximumRankCount) return null;
+        string suffix = " " + count.ToString(CultureInfo.InvariantCulture);
+        return group.Order == "Top" + suffix ? "Top" : group.Order == "Bottom" + suffix ? "Bottom" : null;
+    }
+
+    private void ShowGroupRanking()
+    {
+        if (SelectionReadOnly || selectedGroup is not { } group || EditableRankDirection(group) is not { } stored) return;
+        CommitTextEdit();
+        const string id = "RptStudioGroupRanking";
+        string scope = ParameterScope;
+        string? revision = RootLayout.Revision;
+        var (window, content, ok, status) = ParameterDialog(ParameterOwner, "Top N or Bottom N of the group on " + group.Field, id + "Dialog", 440, 320, "OK");
+
+        var direction = Named(new ComboBox(), "Show the groups", id + "Direction");
+        foreach (var (value, text) in new[] { ("Top", "Top N"), ("Bottom", "Bottom N") })
+        {
+            var item = new ComboBoxItem { Content = text, Tag = value };
+            direction.Items.Add(item);
+            if (value == stored) direction.SelectedItem = item;
+        }
+        content.Children.Add(ParameterLabel("_Show the groups", direction));
+        content.Children.Add(direction);
+        var count = Named(new TextBox { MaxLength = 5, Text = group.EditableRankCount!.Value.ToString(CultureInfo.InvariantCulture) }, "Number of groups (N)", id + "Count");
+        content.Children.Add(ParameterLabel("_Number of groups (N)", count));
+        content.Children.Add(count);
+        var note = new TextBlock { Text = "The summary that ranks the groups and the choice for the other groups stay as they are.", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 0) };
+        UseDesignerTextColor(note);
+        content.Children.Add(note);
+
+        direction.SelectionChanged += (_, _) => status("");
+        count.TextChanged += (_, _) => status("");
+        ok.Click += (_, _) =>
+        {
+            if (!int.TryParse(count.Text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int n) || n < 1 || n > MaximumRankCount)
+            {
+                status(FormattableString.Invariant($"Enter a whole number from 1 to {MaximumRankCount}."));
+                count.Focus();
+                count.SelectAll();
+                return;
+            }
+            string order = (string)((ComboBoxItem)direction.SelectedItem).Tag;
+            if (order == stored && n == group.EditableRankCount) { window.DialogResult = false; return; }
+            if (RootLayout.Revision != revision || ParameterScope != scope) { status("The report changed. Close the dialog and try again."); return; }
+            var change = new TemplateGroupOrderChange { Scope = scope, Group = group.Id, Order = order, Details = new TemplateGroupOrderDetails { RankCount = n } };
+            if (setGroupOrder(change) is string error) { status(error); count.Focus(); return; }
+            window.DialogResult = true;
+        };
+        window.ContentRendered += (_, _) => { count.Focus(); count.SelectAll(); };
+        window.ShowDialog();
+        changeGroupRanking.Focus();
     }
 }
