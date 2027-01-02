@@ -53,6 +53,11 @@ namespace RptStudio.Printing;
 // one nonrepeating group of two header sections, one visible detail section and no record or
 // group selection, a drawing that starts in the second header section ends at its stored
 // offset into the first detail row or the footer where the group prints on one page.
+// A group header or footer section that is always suppressed prints no row, so the sections
+// that print are counted without it, and a repeated header needs no mark for its row. SP40
+// gives suppressed details, page headers and page footers no room (SuppressedDetail,
+// PHSuppressed, PageFooterSuppressed); that it treats one section of a group band the same
+// way is an inference.
 // Other headers and footers of several sections keep their drawings at their local size. A word-1
 // line can name a footer even though SP40 prints it horizontally. In a main
 // report with one nonrepeating group, equal endpoints give a point in its
@@ -208,10 +213,17 @@ internal sealed partial class GroupDrawingPrint
 
         bool mainLayout = report.Groups is [{ RepeatGroupHeader: false }] && !bands.Any(s => s.RepeatGroupHeader);
         var levels = new List<Level>();
-        Section[] FootersOf(int level) => bands.Where(s => s.Type == SectionType.GroupFooter && s.GroupLevel == level).ToArray();
+        // The sections of a group band that can print. A band in which none can keeps them all:
+        // a single suppressed footer ends its drawings at the last row above it.
+        Section[] BandOf(SectionType type, int level)
+        {
+            var all = bands.Where(s => s.Type == type && s.GroupLevel == level).ToArray();
+            return all.Where(s => !s.Suppress || s.SuppressFormula != null).ToArray() is { Length: > 0 } printing ? printing : all;
+        }
+        Section[] FootersOf(int level) => BandOf(SectionType.GroupFooter, level);
         for (int level = 0; level < report.Groups.Count; level++)
         {
-            var headers = bands.Where(s => s.Type == SectionType.GroupHeader && s.GroupLevel == level).ToArray();
+            var headers = BandOf(SectionType.GroupHeader, level);
             // A main report group header of two sections, neither suppressed nor repeated, over
             // one visible detail section, in a report with no record or group selection: SP40
             // ends a drawing that starts in the second section at its stored offset into the
@@ -382,7 +394,7 @@ internal sealed partial class GroupDrawingPrint
             bool split = level.HeaderRows > 1 && level.MainLayout;
             if (level.HeaderRows > 1 && !split && repeated?.Count != level.HeaderRows) continue;
             var startBand = level.HeaderRows > 1 && !split ? repeated![0] : PositionedBand(tableGroup.Element(ns + "Header"), ns);
-            var headerRows = tableGroup.Element(ns + "Header")?.Element(ns + "TableRows")?.Elements(ns + "TableRow").ToArray() ?? [];
+            var headerRows = PrintingRows(tableGroup.Element(ns + "Header"), ns).ToArray();
             if (level.CountedChild)
                 startBand = PositionedRow(PrintVisibleRecords.CountedBandRow(tableGroup.Element(ns + "Header"), ns), ns);
             if (split && headerRows.Length != level.HeaderRows) continue;
@@ -679,7 +691,13 @@ internal sealed partial class GroupDrawingPrint
     // A single positioned table row maps its sole inner rectangle to the section origin.
     // Grid cells, split bands and different converter layouts retain their native fallback.
     private static XElement? PositionedBand(XElement? band, XNamespace ns) =>
-        PositionedRow(Only(band?.Element(ns + "TableRows")?.Elements(ns + "TableRow")), ns);
+        PositionedRow(Only(PrintingRows(band, ns)), ns);
+
+    // The rows of a table band without those of its suppressed sections. The converter hides
+    // such a row outright; a row that a condition hides can print and stays.
+    private static IEnumerable<XElement> PrintingRows(XElement? band, XNamespace ns) =>
+        (band?.Element(ns + "TableRows")?.Elements(ns + "TableRow") ?? [])
+        .Where(row => row.Element(ns + "Visibility")?.Element(ns + "Hidden")?.Value != "true");
 
     private static XElement? ChildFooterBand(XElement tableGroup, XNamespace ns, int index, int height)
     {
@@ -715,7 +733,7 @@ internal sealed partial class GroupDrawingPrint
         bool countedChild = false, bool growing = false)
     {
         wrap = false;
-        var row = countedChild ? PrintVisibleRecords.CountedBandRow(band, ns) : Only(band?.Element(ns + "TableRows")?.Elements(ns + "TableRow"));
+        var row = countedChild ? PrintVisibleRecords.CountedBandRow(band, ns) : Only(PrintingRows(band, ns));
         if (PositionedRow(row, ns) is { } rectangle) return rectangle;
         if (row is null || Twips(row, "Height") != heightTwips) return null;
         if (RowMark(row, ns, formatted, growing: growing) is { } mark) return mark;
@@ -731,7 +749,7 @@ internal sealed partial class GroupDrawingPrint
     // drawings only to a footer printed as one band or as one cell.
     private static bool FooterOfCells(XElement? band, XNamespace ns) =>
         PositionedBand(band, ns) is null
-        && Only(band?.Element(ns + "TableRows")?.Elements(ns + "TableRow"))?.Element(ns + "TableCells")?.Elements(ns + "TableCell").Skip(1).Any() == true;
+        && Only(PrintingRows(band, ns))?.Element(ns + "TableCells")?.Elements(ns + "TableCell").Skip(1).Any() == true;
 
     private const string CellBand = "RptStudioGroupFooter";
 
@@ -763,17 +781,18 @@ internal sealed partial class GroupDrawingPrint
         return band;
     }
 
-    // The item to tag in each row of a table band. Null when a row has nothing to tag.
+    // The item to tag in each row of a table band that can print. Null when one of them has
+    // nothing to tag, empty when none can print.
     private static List<XElement>? RowMarks(XElement band, XNamespace ns, HashSet<string> formatted, bool embedded)
     {
         var marks = new List<XElement>();
-        var rows = band.Element(ns + "TableRows")?.Elements(ns + "TableRow").ToArray() ?? [];
+        var rows = PrintingRows(band, ns).ToArray();
         foreach (var row in rows)
         {
             if (RowMark(row, ns, formatted, singleHeader: !embedded && rows.Length == 1) is not { } mark) return null;
             marks.Add(mark);
         }
-        return marks.Count > 0 ? marks : null;
+        return marks;
     }
 
     // An item that spans a table row and can carry a tag: the rectangle that holds the objects
@@ -823,7 +842,7 @@ internal sealed partial class GroupDrawingPrint
 
     // The item of a single-row band that already ends the drawings of another group.
     private XElement? EndMark(XElement? band, XNamespace ns) =>
-        Only(band?.Element(ns + "TableRows")?.Elements(ns + "TableRow"))?.Element(ns + "TableCells")?.Elements(ns + "TableCell")
+        Only(PrintingRows(band, ns))?.Element(ns + "TableCells")?.Elements(ns + "TableCell")
             .Select(cell => Only(cell.Element(ns + "ReportItems")?.Elements()))
             .FirstOrDefault(item => item?.Element(ns + "ToolTip")?.Value.StartsWith("=\"" + prefix + "F|", StringComparison.Ordinal) == true);
 
