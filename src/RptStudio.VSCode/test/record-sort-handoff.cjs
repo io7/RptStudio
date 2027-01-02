@@ -66,6 +66,7 @@ async function edit(folder) {
     const exported = await run('print-page', pdf, 1);
     assert.deepEqual([exported.count, exported.text], [1, printed]);
     await preview.getByRole('button', {name: 'Return to design'}).press('Enter');
+    await preview.waitFor({state: 'hidden'});
     await closeFile(report);
     assert.deepEqual(await fs.readFile(report), saved, 'Printing changed the saved report');
 
@@ -77,6 +78,7 @@ async function edit(folder) {
 
 async function main([mode, folder]) {
   if (folder && mode === 'rows') {
+    await fs.mkdir(path.resolve(folder), {recursive: true});
     const list = ROWS.map(row => JSON.stringify(row)).join(',\n');
     return fs.writeFile(path.join(path.resolve(folder), 'Rows.json'), '{"rows":[\n' + list + '\n]}\n');
   }

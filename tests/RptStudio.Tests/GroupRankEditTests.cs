@@ -10,6 +10,25 @@ namespace RptStudio.Tests;
 
 public sealed class GroupRankEditTests
 {
+    // Printing can read even a trailing sort. Editing also requires it to belong
+    // to the sort block counted by the page setup, before the first section.
+    private static byte[] Rank(byte[] report, int count, bool bottom = false, string? others = null,
+        int level = 0, string? caption = null, bool sorted = true)
+    {
+        var ranked = TopNPrintTests.Rank(report, count, bottom, others, level, caption: caption, sorted: sorted);
+        if (!sorted) return ranked;
+        return ReplaceContents(ranked, "", stored =>
+        {
+            var payload = ContentsCodec.Decode(stored);
+            var records = TslvReader.ReadAll(payload);
+            int setup = records.Single(r => r.Tag == 102).StreamOffset + 8;
+            payload[setup + 40] = (byte)(records.Count(r => r.Tag == 41) ^ 102);
+            int first = records.Single(r => r.Tag == 132).StreamOffset;
+            int sort = records.Last(r => r.Tag == 41).StreamOffset;
+            return ContentsCodec.Encode([.. payload[..first], .. payload[sort..], .. payload[first..sort]], stored);
+        });
+    }
+
     private static void AssertRank(byte[] report, string direction, int count)
     {
         var layout = ReportDocument.Open(report).Layout;
@@ -137,6 +156,7 @@ public sealed class GroupRankEditTests
     public void AnUnpairedOrAmbiguousRankIsReadOnly()
     {
         var design = Report(false);
+        AssertRankRefused(TopNPrintTests.Rank(design, 2));
         AssertRankRefused(Rank(design, 2, sorted: false));
         AssertRankRefused(Rank(design, 2, caption: "Sum of ledger.id"));
         AssertRankRefused(Rank(Rank(design, 2), 2, bottom: true));

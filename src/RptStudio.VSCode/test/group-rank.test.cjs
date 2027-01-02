@@ -52,7 +52,7 @@ test('only a ranking that the engine reports as editable can change', async () =
   const {groupRank} = await load('group-order.js');
   assert.deepEqual(groupRank(ranked()), {order:'Top', count:5});
   assert.deepEqual(groupRank(ranked('Bottom 32767', 32767)), {order:'Bottom', count:32767});
-  for (const group of [ranked('Top 5', undefined), ranked('Top 5', null), ranked('Top 5', 4), ranked('Top 0', 0), ranked('Top 32768', 32768),
+  for (const group of [{...ranked(), editableRankCount:undefined}, ranked('Top 5', null), ranked('Top 5', 4), ranked('Top 0', 0), ranked('Top 32768', 32768),
     ranked('Ascending', 5), {...ranked(), canSetOrder:true}]) assert.equal(groupRank(group), null, JSON.stringify(group));
 });
 
@@ -112,13 +112,13 @@ test('the inspector offers the ranking edit only on an editable group outside pr
   editable.button.onclick();
   assert.deepEqual(editable.opened, [group]);
   assert.equal(show(group, true).button.disabled, true);
-  const readOnly = show(ranked('Top 5', undefined));
+  const readOnly = show({...ranked(), editableRankCount:undefined});
   assert.deepEqual([readOnly.text, readOnly.button], ['Group order (read-only): Top 5', undefined]);
 });
 
 test('the document checks a ranking edit again and records it as one undo step', async () => {
   const child = {...ranked('Bottom 3', 3), id:'/1:g0'};
-  const layout = {sections:[], groups:[ranked(), {...ranked('Top 5', undefined), id:':g1'}, {id:':g2', order:'Ascending', canEditOrder:true, canSetOrder:true}],
+  const layout = {sections:[], groups:[ranked(), {...ranked(), editableRankCount:undefined, id:':g1'}, {id:':g2', order:'Ascending', canEditOrder:true, canSetOrder:true}],
     subreports:[{id:'/1', layout:{sections:[], groups:[child], subreports:[]}}]};
   const file = '/synthetic/ranked.rpt';
   const doc = new Report({fsPath:file}, file, Buffer.alloc(0), layout, '', Buffer.alloc(0), []);

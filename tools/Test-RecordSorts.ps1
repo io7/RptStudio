@@ -91,9 +91,13 @@ function Test-RecordSortHandoff([string]$template, [string]$folder) {
         $position = (Editor-Control 'RptStudioPrintPosition').Current.Name
         $message = (Editor-Control 'RptStudioPrintMessage').Current.Name
         if ($position -cne 'Page 1 of 1' -or $message) { throw "The sorted report printed '$position' with the message '$message'." }
-        Assert-ExportedPages $pdf @{ 1 = $page }
+        Assert-ExportedPages $pdf @{ 1 = $page } {
+            param($exported)
+            if ($exported.Count -ne 1) { throw 'Expected one sorted page from Visual Studio.' }
+        }
         Copy-Item -LiteralPath $pdf -Destination (Join-Path $folder $name) -Force
         Invoke-EditorButton 'RptStudioPrintClose'
+        Wait-For { Editor-Control 'RptStudioPrintPreview' } 'designer after printing the sorted report' | Out-Null
         return $page
     }
 
@@ -129,10 +133,12 @@ function Test-RecordSortHandoff([string]$template, [string]$folder) {
     if ($lastPage -ceq $firstPage) { throw 'The sort that VS Code moved did not change the printed page.' }
     $codePdf = [IO.File]::ReadAllBytes((Join-Path $folder 'VSCode.pdf'))
     $codePage = Invoke-FramedFileReader 'print-page' ([Text.Encoding]::UTF8.GetBytes('1')) $codePdf
+    if ($codePage.Count -ne 1) { throw 'Expected one sorted page from VS Code.' }
     if (($codePage.Text -replace "`r`n", "`n") -cne ($lastPage -replace "`r`n", "`n")) {
         throw 'Visual Studio and VS Code print different text for the same sorted report.'
     }
-    if (!$ide.ActiveDocument.Saved -or (Get-FileHash -LiteralPath $fromCode).Hash -cne $hash) {
+    Wait-For { $ide.ActiveDocument.FullName -eq $fromCode -and $ide.ActiveDocument.Saved } 'unchanged sorted report' | Out-Null
+    if ((Get-FileHash -LiteralPath $fromCode).Hash -cne $hash) {
         throw 'Opening and printing the report from VS Code changed it.'
     }
     Close-Report $fromCode
