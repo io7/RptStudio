@@ -32,6 +32,18 @@ internal sealed class NativeReportFields
     internal string? SummarySource(int slot) => summarySources.GetValueOrDefault(slot);
     // Summaries the converter cannot compute, or computes from the caption alone, which printing replaces.
     internal PrintedSummary? PrintedStatistic(int slot) => printedSummaries.GetValueOrDefault(slot);
+
+    // Only placed summaries enter printedSummaries. A deleted placement no longer needs the name.
+    internal string? ConflictingRankedFormula(string name)
+    {
+        string printed = NativeCrossTabLayout.PrintName(name);
+        foreach (var summary in printedSummaries.Values)
+            if (summary is { Operation: >= 13 and <= 18, Problem: null, Source: ['@', ..] } &&
+                NativeCrossTabLayout.PrintName(summary.Source[1..]).Equals(printed, StringComparison.OrdinalIgnoreCase))
+                return summary.Source;
+        return null;
+    }
+
     internal NativeCrossTabSummary? GridSummary((byte Pool, int Slot)? field) =>
         field is { Pool: 2 } key ? gridSummaries.GetValueOrDefault(key.Slot, NativeCrossTabSummary.Missing) : null;
     internal byte? GridType((byte Pool, int Slot)? field) =>

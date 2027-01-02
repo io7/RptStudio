@@ -190,6 +190,47 @@ public sealed class GroupRankedSummaryTests
     }
 
     [Fact]
+    public void AModeWithAStaleCaptionNeedsItsNumericFormulaUntilThePlacementIsDeleted()
+    {
+        byte[] formula = ReportDocument.Open(TwoLevels()).SetScript(new("", "Double", "Crystal", "Number", "{sales.amount} * 2"));
+        var reference = GroupPercentageTests.LastFormula(formula, "@Double");
+        const string caption = "Mode of sales.amount";
+        var doc = ReportDocument.Open(GroupPercentageTests.Stored(formula, 1, false, caption, 17, summarized: reference));
+        var placement = Assert.Single(doc.Layout.Sections.SelectMany(s => s.Objects), o => o.Binding == caption);
+        Assert.Equal("@Double", placement.PrintedSummary?.Definition.Source);
+        var change = new ScriptChange("", "Double", "Crystal", "String", "{sales.city}") { Ordinal = reference.Slot };
+        Assert.Contains("needs a number", Assert.Throws<ArgumentException>(() => doc.SetScript(change)).Message);
+
+        var removed = ReportDocument.Open(doc.DeleteControl(placement.Id));
+        var edited = ReportDocument.Open(removed.SetScript(change));
+        Assert.Equal("String", edited.Layout.Scripts.Single(s => s.Name == "Double").ResultType);
+    }
+
+    [Theory, InvariantCulture]
+    [InlineData("Net-Value", "Net_Value")]
+    [InlineData("Net_Value", "Net-Value")]
+    public async Task APlacedMedianKeepsItsFormulasPrintName(string name, string twin)
+    {
+        byte[] formula = ReportDocument.Open(TwoLevels()).SetScript(new("", name, "Crystal", "Number", "{sales.amount} * 2 + 1"));
+        var doc = ReportDocument.Open(ReportDocument.Open(formula).InsertGroupSummary(new(":g0", "@" + name, "Median")));
+        var add = new ScriptChange("", twin, "Crystal", "Number", "{sales.amount} + 100");
+        var error = Assert.Throws<ArgumentException>(() => doc.SetScript(add));
+        Assert.Contains("@" + name, error.Message);
+        Assert.Contains("same name", error.Message);
+
+        byte[] saved = doc.SetScript(add with { Name = "Other" });
+        var print = await PrintedReport.RenderAsync(saved, JsonSerializer.SerializeToElement(Rows(Sales.Where(s => s.Amount != null))));
+        Assert.Empty(print.Warnings);
+        // North has 5, 5, 11, 17 and South has 21.
+        Assert.Equal(["8.00", "21.00"], Numbers(PrintedReport.ReadPage(print.Pdf, 1).Text));
+
+        var reopened = ReportDocument.Open(saved);
+        var placement = Assert.Single(reopened.Layout.Sections.SelectMany(s => s.Objects), o => o.Binding == "Median of @" + name);
+        var removed = ReportDocument.Open(reopened.DeleteControl(placement.Id));
+        Assert.Contains(ReportDocument.Open(removed.SetScript(add)).Layout.Scripts, s => s.Name == twin);
+    }
+
+    [Fact]
     public async Task AWholeNumberColumnGivesTheSameRankedValues()
     {
         byte[] saved = AddToEveryFooter(TwoLevels(TableColumnType.Integer), "", "Median", null);

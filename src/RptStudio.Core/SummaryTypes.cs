@@ -27,16 +27,16 @@ internal static class SummaryTypes
             if (!NativeDatabaseFields.Nested(record.Data, 126, out var body) || NativeSummaryDefinition.Read(body) is not { } total) continue;
             bool first = Names(total.Summarized, formula), second = total.Operation is 10 or 11 or 12 && Names(total.Secondary, formula);
             if (!first && !second || total.Operation is 6 or 9) continue;
-            // An object that is gone leaves its summary in the list, where nothing shows it. The caption of a summary of two
-            // fields can name only the first.
-            if (record.Tag == 127 && listed && !NativeFieldPool.HasReference(part.Payload, NativeFieldPool.Summary.Pool, summary, formula.Name) &&
+            // A placed ranked summary needs a number even for Mode and Nth largest. Print follows
+            // the placement's slot even when its caption still names another field.
+            bool ranked = listed && record.Tag == 127 && total.Operation is >= 13 and <= 18 &&
+                part.Controls.Any(c => c.SummarySlot == summary);
+            // Deleted objects leave their definitions behind. Other references can name only the first of two fields.
+            if (record.Tag == 127 && listed && !ranked &&
+                !NativeFieldPool.HasReference(part.Payload, NativeFieldPool.Summary.Pool, summary, formula.Name) &&
                 !NativeFieldPool.HasReference(part.Payload, NativeFieldPool.Summary.Pool, summary, total.Summarized.Name.TrimStart('@'))) continue;
             var (what, change) = record.Tag == 128 ? ($"The running total {{#{total.Name}}}", "the running total")
                 : listed ? (total.Name.Length > 0 ? $"The summary {total.Name}" : $"A summary of {{@{formula.Name}}}", "the summary") : ($"The chart's {total.Name}", "the chart");
-            // A placed ranked summary reads only numeric formulas, even for operations such as
-            // Mode and Nth largest that a running total can apply to text.
-            bool ranked = listed && record.Tag == 127 && total.Operation is >= 13 and <= 18 &&
-                part.Controls.Any(c => c.SummarySlot == summary);
             if ((ranked || RunningTotalOptions.NeedsNumber(total.Operation)) && !Numeric(next))
                 return $"{what} calculates with {own} and needs a number. Change {change} first";
         }
