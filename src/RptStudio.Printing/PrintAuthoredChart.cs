@@ -122,9 +122,9 @@ internal static class PrintAuthoredChart
                     problem = "RptStudio cannot read this chart's records.";
                 else if (level >= 0 && groupOrder != null)
                 {
-                    // The probe has applied both selections. An outer group's subtotal
-                    // also includes records in its hidden inner groups.
-                    if (level < report.Groups.Count - 1 && PrintAllRecords.ReadsAll(plot) && groupOrder.Indices.Length > 0)
+                    // Even the innermost subtotal can include hidden records when
+                    // their parent groups combine into one after selection.
+                    if (PrintAllRecords.ReadsAll(plot) && groupOrder.Indices.Length > 0)
                     {
                         if (PrintAllRecords.GroupRecords(groupOrder.Rows, groupOrder.Indices, level) is { } members)
                             (data, problem) = Read(report, set, members.Records, null, groupOrder, site.Chart!, members.Members);

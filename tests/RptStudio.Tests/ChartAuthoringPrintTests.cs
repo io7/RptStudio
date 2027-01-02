@@ -208,6 +208,33 @@ public sealed class ChartAuthoringPrintTests
         Assert.Contains("Q1 Rest", Text(page));
     }
 
+    [Theory, InvariantCulture]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task InnermostBarsIncludeTheFilteredShareOfAGroupInsideOthers(bool twoValues)
+    {
+        var doc = ReportDocument.Open(Sales().InsertGroup(new("", "Sales.Region", "Ascending", "Sales.Planned")));
+        doc = ReportDocument.Open(doc.InsertGroup(new("", "Sales.Quarter", "Ascending", "Sales.Planned")));
+        string[] values = twoValues ? ["Sales.Planned", "Sales.Actual"] : ["Sales.Planned"];
+        var report = doc.InsertControl(Chart(doc, "Bar", values) with { Section = Section(doc, "Report footer") });
+        report = TopNPrintTests.Select(report, "Group selection", "Sum({Sales.Planned}, {Sales.Quarter}) <> 9");
+        report = TopNPrintTests.Rank(report, 1, others: "Rest", field: "Sales.Planned");
+        // B's Q2 is filtered out, but together B and C have one visible Q2 with a subtotal of 15.
+        var rows = JsonSerializer.SerializeToElement(new
+        {
+            rows = new[] { ("A", "Q1", 100), ("B", "Q2", 9), ("B", "Q3", 5), ("C", "Q2", 6), ("C", "Q4", 12) }
+                .Select(r => new Dictionary<string, object>
+                {
+                    ["Sales.Region"] = r.Item1, ["Sales.Quarter"] = r.Item2,
+                    ["Sales.Planned"] = r.Item3, ["Sales.Actual"] = r.Item3 / 10m
+                })
+        });
+        var page = await Print(ReportDocument.Open(report), rows);
+        var axis = Read(page, 0, 100, 6);
+        Assert.Equal([(0, 100), (0, 15), (0, 5), (0, 12)], Bars(page, axis, Planned));
+        if (twoValues) Assert.Equal([(0, 10), (0, 1.5), (0, 0.5), (0, 1.2)], Bars(page, axis, Actual));
+    }
+
     private static JsonElement Quarters() => Table(("Q2", 40, 12), ("Q1", 200, null), ("Q3", 80, 15),
         ("Q4", 60, 25), ("Q4", 40, 5), ("Q3", 400, null));
 
