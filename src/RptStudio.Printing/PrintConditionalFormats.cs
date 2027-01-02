@@ -636,13 +636,14 @@ internal static class PrintConditionalFormats
                             ? $"Fields!{size}.Value" : (growing.Format.FontSize ?? 10).ToString("R", CultureInfo.InvariantCulture);
                         PrintFontSize.Apply(style, growing, points);
                     }
-                    if ((target.Columns.ContainsKey("DeltaX") || target.Columns.ContainsKey("DeltaWidth") || !framed && target.Columns.ContainsKey("DropShadow") || target.StaticDropShadow) &&
+                    // A framed caption already moves with its frame. A caption alone in a table cell moves here.
+                    if (!framed && (target.Columns.ContainsKey("DeltaX") || target.Columns.ContainsKey("DeltaWidth") || target.Columns.ContainsKey("DropShadow") || target.StaticDropShadow) &&
                         style.Parent is { Name.LocalName: "Textbox" or "Rectangle" or "Image" or "Line" } geomItem)
                     {
                         geometryPrefix ??= "RptStudioGeom" + Guid.NewGuid().ToString("N") + ":";
                         string dxExpr = target.Columns.TryGetValue("DeltaX", out var dxCol) ? $"CStr(Fields!{dxCol}.Value)" : "\"0\"";
                         string dwExpr = target.Columns.TryGetValue("DeltaWidth", out var dwCol) ? $"CStr(Fields!{dwCol}.Value)" : "\"0\"";
-                        string shExpr = !framed && target.Columns.TryGetValue("DropShadow", out var shCol)
+                        string shExpr = target.Columns.TryGetValue("DropShadow", out var shCol)
                             ? $"IIf(Fields!{shCol}.Value, \"1\", \"0\")"
                             : target.StaticDropShadow ? "\"1\"" : "\"0\"";
                         var bm = geomItem.Element(ns + "Bookmark");

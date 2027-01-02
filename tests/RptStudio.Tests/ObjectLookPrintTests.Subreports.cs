@@ -123,6 +123,61 @@ public sealed partial class ObjectLookPrintTests
         }
     }
 
+    // The caption beside one record with its lines, fill and shadow. The shadow reaches below its frame, so a record ends just above the next frame.
+    private static (string Look, double[] Place)[] CaptionOf(byte[] pdf, string record)
+    {
+        var lines = Lines(pdf);
+        var label = Assert.Single(lines, l => l.Text == record);
+        double top = label.Y - Baseline + 2;
+        double next = lines.Where(l => l.Page == label.Page && l.Text.StartsWith('R') && l.Y > label.Y).Select(l => l.Y - Baseline + 2).DefaultIfEmpty(792).Min();
+        bool Beside(int page, double y) => page == label.Page && y >= top && y < next;
+        return [.. lines.Where(l => l.Text == "Inner" && Beside(l.Page, l.Y)).Select(l => (l.Text, new[] { l.X, l.Y, l.EndX, l.EndY })),
+            .. Inks(pdf).Where(i => Beside(i.Page, i.Top)).Select(i => ($"line {i.Stroke} fill {i.Fill}", new[] { i.Left, i.Top, i.Right, i.Bottom }))];
+    }
+
+    // The measure is the same caption with a fixed frame, stored in the place and with the width that the formulas give.
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(300, false)]
+    [InlineData(0, true)]
+    [InlineData(300, true)]
+    public async Task AFormulaMovesACaptionOnDemandWithItsFrame(int wider, bool framedByFormula)
+    {
+        const int shift = 200;
+        PropertyEdit[] settings = [.. Lines4("1"), new("BorderColor", "#FF0000"), new("BackColor", "#FFFF00"), new("DropShadow", "true")];
+        PropertyEdit[] rules = [.. Lines4("If {sales.amount} > 0 Then crSingleLine Else crNoLine").Select(line => Formula(line.Key, line.Value!)),
+            Formula("BorderColor", "If {sales.amount} > 0 Then crRed Else crBlue"), Formula("BackColor", "If {sales.amount} > 0 Then crYellow Else crSilver"),
+            Formula("DropShadow", "{sales.amount} > 0")];
+        PropertyEdit[] moves = [Formula("DeltaX", $"If {{sales.amount}} > 2 Then {shift} Else 0")];
+        if (wider > 0) moves = [.. moves, Formula("DeltaWidth", $"If {{sales.amount}} > 2 Then {wider} Else 0")];
+        async Task<byte[]> Print(ObjectBounds bounds, PropertyEdit[] edits)
+        {
+            var (pdf, warnings) = await PrintFramed(Format(InsertChild(FramedParent.Value, "Details", "Inner", bounds), "Inner", [new("OnDemand", "true"), .. edits]));
+            Assert.Empty(warnings);
+            Assert.DoesNotContain(Lines(pdf), l => l.Text.StartsWith("item", StringComparison.Ordinal));
+            return pdf;
+        }
+        byte[] still = await Print(FrameBounds, settings);
+        byte[] moved = await Print(FrameBounds with { Left = FrameBounds.Left + shift, Width = FrameBounds.Width + wider }, settings);
+        byte[] actual = await Print(FrameBounds, [.. framedByFormula ? rules : settings, .. moves]);
+        for (int i = 1; i <= 4; i++)
+        {
+            double left = FrameLeft + (i > 2 ? shift / 20d : 0), right = FrameRight + (i > 2 ? (shift + wider) / 20d : 0);
+            var expected = CaptionOf(i > 2 ? moved : still, "R" + i);
+            // The measure itself has all the parts, at the place that the formulas ask for.
+            Assert.Single(expected, p => p.Look == "Inner");
+            Assert.Contains(expected, p => p.Look == "line FF0000 fill ");
+            Assert.Equal(2, expected.Count(p => p.Look == "line  fill 000000"));
+            var fill = Assert.Single(expected, p => p.Look == "line  fill FFFF00").Place;
+            Assert.InRange(fill[0], left - 0.1, left + 0.1);
+            Assert.InRange(fill[2], right - 0.1, right + 0.1);
+
+            var printed = CaptionOf(actual, "R" + i);
+            Assert.Equal(expected.Select(p => p.Look).Order(StringComparer.Ordinal), printed.Select(p => p.Look).Order(StringComparer.Ordinal));
+            Assert.All(expected, part => Assert.Single(printed, p => p.Look == part.Look && p.Place.Zip(part.Place).All(at => Math.Abs(at.First - at.Second) < 0.1)));
+        }
+    }
+
     // A frame over several pages is one object: its formulas run once, it opens on its first page and closes on its last.
     [Fact]
     public async Task AFormulaRunsOnceForASubreportOverSeveralPages()
