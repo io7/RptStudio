@@ -29,6 +29,11 @@ public sealed record LayoutGroup(string Id, string Field, string Order, bool Can
     /// <summary>The current N when the existing ranking can change direction or count.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public int? EditableRankCount { get; init; }
+    /// <summary>The database field whose stored group Sum can rank this ordinary group.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? RankField { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool CanRemoveRank { get; init; }
     // How the group's field can be compared, for a group that can also get a specified order.
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<string>? NamedGroupOperators { get; init; }

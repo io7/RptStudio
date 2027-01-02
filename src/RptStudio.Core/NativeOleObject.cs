@@ -18,7 +18,8 @@ internal sealed record NativeOleObject(bool Linked, string? Type, string? Source
     private const int MaxLinkStream = 256 * 1024, MaxTypeStream = 4096, MaxPath = 32767, MaxShown = 260;
     private const int MaxPresentations = 8, MaxMonikers = 8;
     private const int Content = 1, Thumbnail = 2, Icon = 4, Printed = 8; // Aspects
-    private const int MaxHeader = 512;
+    // The offsets in a target device and the two sizes of its printer setup have 16 bits each, so a real one is smaller.
+    private const int MaxSkipped = 256 * 1024;
     private static readonly Guid StandardLink = new("00000300-0000-0000-c000-000000000046");
     private static readonly Guid FileMoniker = new("00000303-0000-0000-c000-000000000046");
     private static readonly Guid ItemMoniker = new("00000304-0000-0000-c000-000000000046");
@@ -46,13 +47,16 @@ internal sealed record NativeOleObject(bool Linked, string? Type, string? Source
 
     private static Extent? ReadExtents(Storage storage)
     {
-        int read = 0; // The start of a stream does not count against the picture budget, as in Presentation.
+        // The start of a stream does not count against the picture budget, as in Presentation.
         Extent? extents = null;
         for (int i = MaxPresentations - 1; i >= 0; i--)
         {
             try
             {
-                var data = new Cursor(Load(storage, PresentationName(i), MaxHeader, ref read));
+                if (!storage.TryOpenStream(PresentationName(i), out var stream)) continue;
+                byte[] start;
+                using (stream) start = Start(stream);
+                var data = new Cursor(start);
                 if (Header(ref data, out _) == null) continue;
                 data.Take(12); // Index, flags and a reserved field
                 var (width, height) = (data.Int32(), data.Int32());
@@ -65,6 +69,42 @@ internal sealed record NativeOleObject(bool Linked, string? Type, string? Source
     }
 
     private static string PresentationName(int index) => FormattableString.Invariant($"\u0002OlePres{index:000}");
+
+    // The fields of a presentation up to its extent, without the name of its format and its target device. The device can hold
+    // a whole printer setup of several kilobytes, so both are passed over and not read. Empty when the fields are cut off.
+    private static byte[] Start(CfbStream stream)
+    {
+        var start = new byte[36];
+        if (!Read(0, 4)) return [];
+        int marker = Int32(0);
+        if (marker == 0) return start[..4];
+        if (marker is -1 or -2)
+        {
+            if (!Read(4, 4)) return [];
+        }
+        else
+        {
+            if (!Skip(marker)) return [];
+            BinaryPrimitives.WriteInt32LittleEndian(start, -1);
+        }
+        if (!Read(8, 4) || !Skip(Int32(8) - 4L)) return [];
+        BinaryPrimitives.WriteInt32LittleEndian(start.AsSpan(8), 4);
+        return Read(12, 24) ? start : []; // Aspect, index, flags, a reserved field and the extent
+
+        int Int32(int at) => BinaryPrimitives.ReadInt32LittleEndian(start.AsSpan(at));
+        bool Read(int at, int length)
+        {
+            if (length > stream.Length - stream.Position) return false;
+            stream.ReadExactly(start.AsSpan(at, length));
+            return true;
+        }
+        bool Skip(long length)
+        {
+            if (length is < 0 or > MaxSkipped || length >= stream.Length - stream.Position) return false;
+            stream.Position += length;
+            return true;
+        }
+    }
 
     // Reads up to the aspect of a presentation, which is null for a cache entry without a picture.
     private static int? Header(ref Cursor data, out int format)
@@ -80,7 +120,7 @@ internal sealed record NativeOleObject(bool Linked, string? Type, string? Source
 
     /// <summary>
     /// The first stored presentation that the editors and the PDF can draw, as a complete BMP file, or as a PNG file when
-    /// it is composed of several bitmaps. An object can store
+    /// it needs a canvas for placement. An object can store
     /// its content, an icon and a thumbnail. The first one says which of them it shows, so another kind never stands in.
     /// </summary>
     internal static byte[]? Presentation(Storage storage, int maxSize, ref int read, out string? problem)
@@ -94,9 +134,13 @@ internal sealed record NativeOleObject(bool Linked, string? Type, string? Source
             bool tooLarge = stream.Length > maxSize - read;
             using (stream)
             {
-                bytes = new byte[(int)Math.Min(stream.Length, tooLarge ? 512 : int.MaxValue)]; // The start is enough for the aspect
-                stream.ReadExactly(bytes);
-                if (!tooLarge) read += bytes.Length;
+                if (tooLarge) bytes = Start(stream); // Enough for the aspect
+                else
+                {
+                    bytes = new byte[(int)stream.Length];
+                    stream.ReadExactly(bytes);
+                    read += bytes.Length;
+                }
             }
             var data = new Cursor(bytes);
             if (Header(ref data, out int format) is not { } aspect) continue;
@@ -124,11 +168,16 @@ internal sealed record NativeOleObject(bool Linked, string? Type, string? Source
         {
             var placed = Bitmaps(picture, out int width, out int height);
             // Windows can still print a metafile that is refused here, so the problem stays the same whatever the reason.
-            if (placed.Count > 1) return Compose(picture, placed, width, height, read) is { } composed ? (composed, null) : (null, PictureResource.Metafile);
-            // A single picture has to fill the whole window.
-            if (placed.Count == 0 || placed[0] is var only && (only.X, only.Y, only.Width, only.Height) != (0, 0, width, height))
-                return (null, PictureResource.Metafile);
-            picture = picture.Slice(placed[0].Start, placed[0].Length);
+            if (placed.Count == 0) return (null, PictureResource.Metafile);
+            var first = placed[0];
+            if (placed.Count > 1 || (first.Width, first.Height) != (width, height))
+            {
+                // For a lone inset bitmap require one window unit per source pixel on both axes.
+                if (placed.Count == 1 && (first.Width, first.Height) != (first.Columns, first.Rows))
+                    return (null, PictureResource.Metafile);
+                return Compose(picture, placed, width, height, read) is { } composed ? (composed, null) : (null, PictureResource.Metafile);
+            }
+            picture = picture.Slice(first.Start, first.Length);
         }
         else if (format != dib) return (null, format == enhancedMetafile ? PictureResource.Metafile : PictureResource.UnknownFormat);
         if (Bitmap(picture) is not { } bitmap) return (null, PictureResource.Damaged);

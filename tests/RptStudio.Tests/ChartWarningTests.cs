@@ -1,9 +1,14 @@
 using System.Text.Json;
+using System.Xml.Linq;
+using Majorsilence.Crystal.Model.Objects;
+using Majorsilence.Crystal.Parser;
+using Majorsilence.Crystal.Runtime;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Parser.Chunks;
 using OpenMcdf;
 using RptStudio.Core;
 using RptStudio.Printing;
+using UglyToad.PdfPig;
 using Xunit;
 using static RptStudio.Core.NativeControlWriter;
 using static RptStudio.Tests.ChartAuthoringTests;
@@ -45,6 +50,58 @@ public sealed class ChartWarningTests
                 ..Frame(288, []), ..Frame(285, []), ..Frame(289, NativeChart.Definition(type, labels, 1, false)),
                 ..payload[(layout.StreamOffset + 8 + layout.Data.Length)..]], envelope);
         });
+    }
+
+    // The two headers occupy 544.1 points below the half-inch margin. The masthead
+    // belongs at the top of that space. The column headings follow both sections.
+    [Theory, InvariantCulture]
+    [InlineData("CarrierScorecard.rpt")]
+    [InlineData("ConditionalFormatDialects.rpt")]
+    public async Task OmittingRadarAndGaugeKeepsTheMastheadAndBothNativeHeaderHeights(string fixture)
+    {
+        var file = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, fixture));
+        var layout = ReportDocument.Open(file).Layout;
+        var headers = layout.Sections.Where(s => s.Name == "Report header").ToArray();
+        Assert.Equal(new[] { 7682, 3200 }, headers.Select(h => h.HeightTwips));
+        double columnTop = 36 + headers.Sum(s => s.HeightTwips) / 20d;
+        double firstGroup = columnTop + layout.Sections.Single(s => s.Name == "Page header").HeightTwips / 20d;
+        var rows = JsonSerializer.Deserialize<JsonElement>(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "CarrierScorecard.json")));
+        var result = await PrintedReport.RenderAsync(file, rows);
+        Assert.Equal(ScorecardWarnings.Order(), result.Warnings.Order());
+        using var pdf = PdfDocument.Open(result.Pdf);
+        var page = Assert.Single(pdf.GetPages());
+        Assert.Single(page.GetImages()); // The logo, without two substitute column charts.
+        var words = page.GetWords().ToArray();
+        double Top(string text) => (double)page.Height - words.Single(w => w.Text == text).BoundingBox.Top;
+        Assert.InRange(Top("MERIDIAN"), 36, 45);
+        Assert.InRange(Top("Period"), columnTop - 1, columnTop + 7);
+        Assert.InRange(Top("Apex"), firstGroup - 1, firstGroup + 8);
+        Assert.InRange(Top("Beacon") - Top("Apex"), 43, 45);
+    }
+
+    [Theory]
+    [InlineData(SectionType.GroupHeader)]
+    [InlineData(SectionType.Details)]
+    [InlineData(SectionType.GroupFooter)]
+    public void AnUnsupportedChartHasNoSubstituteEvenInTheEmptyReportBand(SectionType band)
+    {
+        var bytes = ChartReport(true, false);
+        var report = RptParser.Parse(new MemoryStream(bytes)).Report!;
+        var header = report.Sections.Single(s => s.Type == SectionType.ReportHeader && s.Objects.OfType<ChartObject>().Any());
+        var chart = header.Objects.OfType<ChartObject>().Single();
+        header.Objects.Remove(chart);
+        report.Sections.First(s => s.Type == band).Objects.Add(chart);
+        // The desktop tool inserts in a report header or footer. Move the parsed chart
+        // to exercise both copies that conversion makes for a repeating section.
+        var (rdl, _) = RdlCulture.Convert(() => RenderPrep.ConvertWithSubreports(report, omitConnections: true,
+            keyedDescriptions: true, rowSentinel: true));
+        var original = XDocument.Parse(rdl);
+        var ns = original.Root!.Name.Namespace;
+        var plots = original.Descendants(ns + "Chart").ToArray();
+        Assert.Single(plots, c => !PrintTextElements.IsForEmptyResult(c));
+        Assert.Single(plots, PrintTextElements.IsForEmptyResult);
+        var result = XDocument.Parse(PrintChartText.Apply(ReportDocument.Open(bytes).Layout, rdl));
+        Assert.Empty(result.Descendants(ns + "Chart"));
     }
 
     [Fact]
@@ -105,6 +162,8 @@ public sealed class ChartWarningTests
         var printed = await PrintedReport.RenderAsync(bytes, data);
         if (onDemand) Assert.Empty(printed.Warnings);
         else Assert.Contains("SalesChart", Assert.Single(printed.Warnings));
+        using var pdf = PdfDocument.Open(printed.Pdf);
+        Assert.Empty(pdf.GetPages().SelectMany(p => p.GetImages()));
     }
 
     [Fact]
@@ -118,13 +177,21 @@ public sealed class ChartWarningTests
 
     [Theory]
     [InlineData(true, false, "Gauge")]
+    [InlineData(true, true, "Gauge")]
     [InlineData(false, true, "group levels")]
     [InlineData(false, false, null)]
     public async Task NameUnsupportedChartsAndKeepTheReportBody(bool gauge, bool nested, string? problem)
     {
         var result = await PrintedReport.RenderAsync(ChartReport(gauge, nested), Rows);
         if (problem == null) Assert.Empty(result.Warnings);
+        else if (gauge) Assert.Equal("RptStudio cannot print the Gauge chart \"SalesChart\".", Assert.Single(result.Warnings));
         else Assert.Contains(result.Warnings, w => w.Contains("SalesChart") && w.Contains(problem));
-        Assert.Contains("East", PrintedReport.ReadPage(result.Pdf, 1).Text);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        var page = pdf.GetPage(1);
+        // These grouped charts use the engine's raster plot. A gauge must not leave a column plot behind.
+        if (gauge) Assert.Empty(page.GetImages());
+        else Assert.Single(page.GetImages());
+        Assert.Contains("East", page.Text);
+        Assert.Contains("West", page.Text);
     }
 }

@@ -5,7 +5,11 @@ namespace RptStudio.Core;
 
 public sealed record OlapGridFilter(string Dimension, string? Member);
 public sealed record OlapGridDefinition(IReadOnlyList<string> Rows, IReadOnlyList<string> Columns,
-    IReadOnlyList<OlapGridFilter> Filters, int DataCells);
+    IReadOnlyList<OlapGridFilter> Filters, int DataCells)
+{
+    internal string FilterDescription => string.Join("\n", Filters.Select(f =>
+        f.Member == null ? f.Dimension + " (member unavailable or ambiguous)" : f.Dimension + " = " + f.Member));
+}
 
 // A cube grid owns its cell and caption object records until the matching 0x162.
 // These internal objects must never be interpreted as independent section controls.
@@ -13,14 +17,16 @@ internal sealed record NativeOlapGrid(int Section, int Start, int End, string Na
     OlapGridDefinition? Definition)
 {
     internal NativeObjectName? ObjectName { get; init; }
+    private bool MissingEnd { get; init; }
     internal string Id(string scope) => FormattableString.Invariant($"{scope}:{Start}");
 
-    internal string Description => Definition is not { } d ? "The stored cube grid layout is unavailable." :
+    internal string Description => MissingEnd ?
+        "The grid has no end marker. The layout omits all following objects in this section because they may belong to the grid." :
+        Definition is not { } d ? "The stored cube grid layout is unavailable." :
         string.Join("\n", new[] {
             d.Rows.Count == 0 ? null : "Rows · " + string.Join(" → ", d.Rows),
             d.Columns.Count == 0 ? null : "Columns · " + string.Join(" → ", d.Columns),
-            d.Filters.Count == 0 ? null : "Filters · " + string.Join("\n", d.Filters.Select(f =>
-                f.Member == null ? f.Dimension : f.Dimension + " = " + f.Member)),
+            d.Filters.Count == 0 ? null : "Filters · " + d.FilterDescription,
             FormattableString.Invariant($"Data cell definitions · {d.DataCells}"), "Cube values are unavailable in print preview."
         }.Where(line => line != null));
 
@@ -56,7 +62,7 @@ internal sealed record NativeOlapGrid(int Section, int Start, int End, string Na
                 if (closed) definition = ReadDimensions(records, i + 2, end);
             }
             int after = closed ? end + 1 : end;
-            grids.Add(new(section, i, after, name, bounds, definition) { ObjectName = objectName });
+            grids.Add(new(section, i, after, name, bounds, definition) { ObjectName = objectName, MissingEnd = !closed });
             i = after - 1;
         }
         return grids;
@@ -97,10 +103,12 @@ internal sealed record NativeOlapGrid(int Section, int Start, int End, string Na
                 case 327: inHeader = false; break;
                 case 228:
                     // QueryDimensionCondition stores the dimension, its OLAP field reference and its selected member.
-                    if (StoredName(record, 0, out int n) is { } dimension && n + 5 <= record.Data.Length &&
-                        record.Data[n] == 6 && StoredName(record, n + 5, out int m) is { } member &&
-                        n + 5 + m + 14 == record.Data.Length && !members.TryAdd(dimension, member))
-                        members[dimension] = null;
+                    if (StoredName(record, 0, out int n) is not { } dimension) break;
+                    // Even an unreadable condition prevents treating another as the only selection.
+                    string? member = n + 5 <= record.Data.Length && record.Data[n] == 6 &&
+                        StoredName(record, n + 5, out int m) is { Length: > 0 } value &&
+                        n + 5 + m + 14 == record.Data.Length ? value : null;
+                    if (!members.TryAdd(dimension, member)) members[dimension] = null;
                     break;
                 case 333 when inHeader:
                     if (StoredName(record, 0, out int length) is not { } filter || length + 4 != record.Data.Length)

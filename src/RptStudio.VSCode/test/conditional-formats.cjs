@@ -110,7 +110,7 @@ async function testConditionalFormats({page, openFile, saveFile, closeFile}, fil
   await dialog.getByText('Preview data', {exact: true}).click();
   await dialog.getByLabel('JSON preview data').fill(await fs.readFile(dataFile, 'utf8'));
   await dialog.getByRole('button', {name: 'Apply data'}).click();
-  await until(async () => (await dialog.locator('.print-text pre').textContent()).includes('Apex Freight'), 'Missing Apex Freight in print preview');
+  await until(async () => (await dialog.locator('.print-text pre').textContent()).includes('Beacon Line'), 'Missing second carrier in print preview');
 
   const pdf = path.join(directory, 'VerifiedConditionalFormats.pdf');
   await dialog.getByRole('button', {name: 'Save PDF…'}).click();
@@ -122,14 +122,14 @@ async function testConditionalFormats({page, openFile, saveFile, closeFile}, fil
 
   const pdfBytes = await fs.readFile(pdf);
   const p1 = await run('print-page', pdfBytes, 1);
-  const p2 = await run('print-page', pdfBytes, 2);
-  assert.equal(p1.count, 2);
+  assert.equal(p1.count, 1);
   assert.ok(p1.text.includes('Apex Freight'));
   // One matching scorecard per carrier puts the Beacon header after one Apex detail row.
-  assert.match(p2.text, /Claims:\s*40\.00\s+Beacon Line.*?Claims:\s*5\.00\b/s, 'Expected separate Apex and Beacon claim totals');
-  const apexCheck = await view.evaluate(checkColorRegion, {encoded: p1.image, bandY: 813, backRgb: [220, 235, 255], textRgb: [0, 0, 255]});
+  assert.match(p1.text, /Claims:\s*40\.00\s+Beacon Line.*?Claims:\s*5\.00\b/s, 'Expected separate Apex and Beacon claim totals');
+  // Both carriers fit below the two native report headers once the substitute columns are gone.
+  const apexCheck = await view.evaluate(checkColorRegion, {encoded: p1.image, bandY: 604, backRgb: [220, 235, 255], textRgb: [0, 0, 255]});
   assert.deepEqual(apexCheck, {bandOk: true, textInk: true}, 'Apex Freight printed colors mismatch');
-  const beaconCheck = await view.evaluate(checkColorRegion, {encoded: p2.image, bandY: 88, backRgb: [255, 250, 200], textRgb: [0, 128, 0]});
+  const beaconCheck = await view.evaluate(checkColorRegion, {encoded: p1.image, bandY: 648, backRgb: [255, 250, 200], textRgb: [0, 128, 0]});
   assert.deepEqual(beaconCheck, {bandOk: true, textInk: true}, 'Beacon Line printed colors mismatch');
 
   await dialog.getByRole('button', {name: 'Return to design'}).press('Enter');

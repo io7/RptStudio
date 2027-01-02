@@ -163,7 +163,7 @@ internal sealed class TemplateRecordSortChange
 }
 
 // The order of an existing group: Ascending, Descending, Specified (named groups) or Formula.
-// Top or Bottom, with a rank count, changes a ranking that the group already has.
+// Top or Bottom, with a rank count, ranks the group or changes its ranking. Unranked removes the ranking and takes no details.
 [DataContract]
 internal sealed class TemplateGroupOrderChange
 {

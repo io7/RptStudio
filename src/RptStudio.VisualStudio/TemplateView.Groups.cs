@@ -155,7 +155,9 @@ internal sealed partial class TemplateView
         changeGroupOrder.Visibility = group?.CanSetOrder == true ? Visibility.Visible : Visibility.Collapsed;
         changeGroupOrder.IsEnabled = !readOnly && !showingPreview;
         bool canEditRanking = group != null && EditableRankDirection(group) != null;
-        changeGroupRanking.Visibility = canEditRanking ? Visibility.Visible : Visibility.Collapsed;
+        bool canCreateRanking = group != null && CanCreateRanking(group);
+        changeGroupRanking.Content = canCreateRanking ? "_Rank groups…" : "_Top N or Bottom N…";
+        changeGroupRanking.Visibility = canEditRanking || canCreateRanking ? Visibility.Visible : Visibility.Collapsed;
         changeGroupRanking.IsEnabled = !readOnly && !showingPreview;
         bool summaries = group != null && (group.CanAddSummary || current.CanSummarizeReport && current.SummaryFunctions.Length > 0);
         summaryOptions.Visibility = summaries ? Visibility.Visible : Visibility.Collapsed;

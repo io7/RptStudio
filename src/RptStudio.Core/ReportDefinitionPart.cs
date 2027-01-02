@@ -33,6 +33,7 @@ internal sealed class ReportDefinitionPart
     // The records of the groups that can get another order, by their place in Records.
     internal Dictionary<string, (int Record, NativeGroupCondition Condition, int? SortOffset)> GroupOrderRecords { get; } = [];
     internal Dictionary<string, NativeGroupRank> GroupRanks { get; } = [];
+    internal Dictionary<string, NativeGroupRank.SortChange> GroupRankSorts { get; } = [];
     public Dictionary<string, int> RecordSortOrders { get; } = [];
     public bool HasSavedRecords { get; init; }
     internal bool HasSubreportRepair { get; private init; }

@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Parser.Chunks;
+using static RptStudio.Core.NativeControlWriter;
 
 namespace RptStudio.Core;
 
@@ -8,6 +9,27 @@ namespace RptStudio.Core;
 // summary sort (41), independently of both the group order and any detail sort.
 internal sealed record NativeGroupRank(int CountOffset, int DirectionOffset)
 {
+    // The second count in PageSetup covers just the summary sorts. Splice at the
+    // group's position among them, leaving every detail key and both field pools intact.
+    internal sealed record SortChange(int CountAt, int SortCountAt, int SortCount, int Start, int End, int Slot, string Field)
+    {
+        internal byte[] Write(byte[] payload, int count, bool bottom)
+        {
+            bool remove = count == 0;
+            if (remove != (End > Start) || count is < 0 or > short.MaxValue)
+                throw new ArgumentException("The requested ranking does not match this group.");
+            int total = SortCount + (remove ? -1 : 1);
+            return NativeFieldPool.Splice(payload, [
+                (CountAt, CountAt + 2, UInt16(count ^ (229 * 0x0101))),
+                (SortCountAt, SortCountAt + 2, UInt16(total ^ (102 * 0x0101))),
+                (Start, End, remove ? [] : SummarySort(Field, Slot, bottom))]);
+        }
+    }
+
+    private static byte[] SummarySort(string field, int slot, bool bottom) =>
+        NativeFieldPool.Frame(41, 0x701, [.. String(GroupSummaryFunction.Sum.Caption(field, 0)),
+            GroupRanking.SummarySort, .. UInt16(slot), (byte)(bottom ? 0 : 1)]);
+
     internal byte[]? Write(byte[] original, int count, bool bottom)
     {
         ushort word = (ushort)(count ^ (229 * 0x0101));
@@ -38,11 +60,13 @@ internal sealed record NativeGroupRank(int CountOffset, int DirectionOffset)
         var details = records.GetRange(block.First, block.DetailCount).ToLookup(r => r.ReadMutf8String(0, out _)!, StringComparer.OrdinalIgnoreCase);
         if (details.Any(d => d.Count() != 1)) return;
         var edits = new List<(int Level, NativeGroupRank Rank)>();
+        var conditions = new int[groups.Length];
         int at = -1;
         for (int level = 0; level < groups.Length; level++)
         {
             at = records.FindIndex(at + 1, r => r.Tag == 229);
             if (at < 0) return;
+            conditions[level] = at;
             var group = groups[level];
             var model = report.Groups[level];
             if (model.SortOrder == GroupSortOrder.OriginalOrder) return;
@@ -69,6 +93,66 @@ internal sealed record NativeGroupRank(int CountOffset, int DirectionOffset)
             var group = groups[level];
             groups[level] = group with { EditableRankCount = group.Ranking!.Count };
             part.GroupRanks.Add(group.Id, rank);
+        }
+        DescribeSortChanges(part, groups, block, definitions, captions, conditions);
+    }
+
+    // Editing an existing N needs no new binding. Creating or removing a sort also
+    // requires a unique, ordinary Sum and a condition recoverable by clearing N alone.
+    private static void DescribeSortChanges(ReportDefinitionPart part, LayoutGroup[] groups, NativeRecordSorts.Block block,
+        List<TslvRecord> definitions, List<TslvRecord> captions, int[] conditions)
+    {
+        var records = part.Records;
+        if (definitions.Count == 0 || records.Count(r => r.Tag == 121) != groups.Length ||
+            records.Count(r => r.Tag == 230) != groups.Length ||
+            conditions.Any(i => i + 2 >= records.Count || records[i + 1].Tag != 230 || records[i + 2].Tag != 137) ||
+            groups.Any(g => g.EditableRankCount == null && (!g.CanEditOrder || !g.CanSetOrder)) ||
+            groups.DistinctBy(g => g.Field, StringComparer.OrdinalIgnoreCase).Count() != groups.Length) return;
+
+        var sums = new List<(int Level, int Slot, string Field)>();
+        for (int slot = 0; slot < definitions.Count; slot++)
+        {
+            var record = definitions[slot];
+            if (record.Data is not [.., 0, 1, var high, var low] || (high << 8 | low) > groups.Length ||
+                !NativeDatabaseFields.Nested(record.Data, 126, out var body) ||
+                NativeSummaryDefinition.Read(body) is not { } summary) return;
+            int level = (high << 8 | low) - 1;
+            if (level >= 0 && summary.Operation == GroupSummaryFunction.Sum.Operation)
+                sums.Add((level, slot, summary.Summarized.Name));
+        }
+        if (sums.Count == 0) return;
+        var byGroup = sums.ToLookup(s => s.Level);
+        var printable = NativeCrossTabLayout.Printable(part).ToDictionary(f => f.Source);
+        var numeric = part.SummaryPool!.Sources.Where(s => s.Numeric && !s.RankedOnly).Select(s => s.Source).ToHashSet();
+        int nextSort = block.First + block.DetailCount;
+        for (int level = 0; level < groups.Length; level++)
+        {
+            var group = groups[level];
+            var sort = records[nextSort];
+            bool ranked = group.EditableRankCount != null;
+            if (ranked) nextSort++;
+            int count = group.EditableRankCount ?? 0;
+            if (group.Level != level || group.HeaderSection < 0 || group.CaptionField != null ||
+                !ranked && block.SummaryCount == ushort.MaxValue ||
+                !printable.ContainsKey(group.Field) || !OwnsCaption(captions[level], level) ||
+                ReadCondition(part, group, records[conditions[level]], count) is not { } condition ||
+                !NativeGroupRecords.ReversibleCondition(condition, level, count) ||
+                byGroup[level].ToArray() is not [var sum] || !numeric.Contains(sum.Field) ||
+                !PrintedSummary.PrintReads(sum.Field) || !printable.TryGetValue(sum.Field, out var field)) continue;
+
+            var definition = definitions[sum.Slot];
+            if (!part.Payload.AsSpan(definition.StreamOffset, definition.Data.Length + 8)
+                .SequenceEqual(NativeGroupRecords.Summary(field, level, GroupSummaryFunction.Sum))) continue;
+            int end = sort.StreamOffset;
+            if (ranked)
+            {
+                end = records[nextSort].StreamOffset;
+                if (!part.Payload.AsSpan(sort.StreamOffset, end - sort.StreamOffset)
+                    .SequenceEqual(SummarySort(sum.Field, sum.Slot, group.Ranking!.Bottom))) continue;
+            }
+            groups[level] = group with { RankField = ranked ? null : sum.Field, CanRemoveRank = ranked };
+            part.GroupRankSorts.Add(group.Id, new(condition.Record.StreamOffset + 8 + condition.RankCountAt,
+                block.CountOffset + 2, block.SummaryCount, sort.StreamOffset, end, sum.Slot, sum.Field));
         }
     }
 

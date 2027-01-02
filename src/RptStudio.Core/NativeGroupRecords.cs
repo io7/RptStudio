@@ -95,12 +95,23 @@ internal static class NativeGroupRecords
     // SP40 reads all 13 trailing bytes even when the group has no ranking.
     private static readonly byte[] UnrankedTrailer = new byte[13];
 
-    private static byte[] OrdinaryCondition(byte[] fieldReference, int level, int formulaSlot, byte direction, byte interval) =>
+    private static byte[] OrdinaryCondition(byte[] fieldReference, int level, int formulaSlot, byte direction, byte interval, int count = 0) =>
         [..fieldReference, interval, direction, direction,
-            ..String("Others"), ..UInt16(0), ..UInt16(1), ..String("Others"),
+            ..String("Others"), ..UInt16(count), ..UInt16(1), ..String("Others"),
             ..Reference(GroupName(level), 4, level), ..Reference("@" + OrderName(level), 1, formulaSlot),
             ..UInt16(ushort.MaxValue), ..new byte[10], ..NoField, ..UInt16(0), ..NoField, ..NoField,
             0, ..new byte[8], ..UInt16(0), ..UInt16(0), ..NoField, ..UInt16(0), ..NoField];
+
+    // Inserting a group leaves the trailer clear. Changing its ordinary order can
+    // also write the direction in the last byte. Both layouts already discard others.
+    internal static bool ReversibleCondition(NativeGroupCondition condition, int level, int count)
+    {
+        var data = condition.Record.Data.AsSpan();
+        var expected = OrdinaryCondition(Reference(condition.Field, 0, condition.Slot), level,
+            condition.OrderSlot, condition.Direction, condition.Interval, count);
+        return data.Length == expected.Length + UnrankedTrailer.Length && data[..expected.Length].SequenceEqual(expected) &&
+            data[expected.Length..^1].SequenceEqual(UnrankedTrailer.AsSpan(1)) && (data[^1] == 0 || data[^1] == condition.Direction);
+    }
 
     // Earlier RptStudio versions stopped after the last empty field reference. Match their
     // entire unranked condition in a report group, including its two generated field names.

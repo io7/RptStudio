@@ -28,7 +28,8 @@ internal sealed partial class TemplateView
     };
     private readonly Func<TemplateGroupOrderChange, string?> setGroupOrder;
     private readonly Button changeGroupOrder = new() { Content = "_Specified order or formula…", HorizontalAlignment = HorizontalAlignment.Left, Padding = new Thickness(8, 2, 8, 2), Margin = new Thickness(0, 4, 0, 4) };
-    private const int MaximumRankCount = 32767;
+    private const int MaximumRankCount = 32767, NewRankCount = 5;
+    private const string RemoveRanking = "Unranked";
     private readonly Button changeGroupRanking = new() { Content = "_Top N or Bottom N…", HorizontalAlignment = HorizontalAlignment.Left, Padding = new Thickness(8, 2, 8, 2), Margin = new Thickness(0, 4, 0, 4) };
 
     private sealed class NamedGroupRow
@@ -258,9 +259,16 @@ internal sealed partial class TemplateView
         return group.Order == "Top" + suffix ? "Top" : group.Order == "Bottom" + suffix ? "Bottom" : null;
     }
 
+    // The engine names the summed field only for a group that can get a ranking.
+    private static bool CanCreateRanking(TemplateGroup group) =>
+        group is { CanEditOrder: true, EditableRankCount: null, RankField.Length: > 0 };
+
     private void ShowGroupRanking()
     {
-        if (SelectionReadOnly || selectedGroup is not { } group || EditableRankDirection(group) is not { } stored) return;
+        if (SelectionReadOnly || selectedGroup is not { } group) return;
+        // Null for a group that has no ranking yet.
+        string? stored = EditableRankDirection(group);
+        if (stored == null && !CanCreateRanking(group)) return;
         CommitTextEdit();
         const string id = "RptStudioGroupRanking";
         string scope = ParameterScope;
@@ -268,25 +276,49 @@ internal sealed partial class TemplateView
         var (window, content, ok, status) = ParameterDialog(ParameterOwner, "Top N or Bottom N of the group on " + group.Field, id + "Dialog", 440, 320, "OK");
 
         var direction = Named(new ComboBox(), "Show the groups", id + "Direction");
-        foreach (var (value, text) in new[] { ("Top", "Top N"), ("Bottom", "Bottom N") })
-        {
-            var item = new ComboBoxItem { Content = text, Tag = value };
-            direction.Items.Add(item);
-            if (value == stored) direction.SelectedItem = item;
-        }
+        var choices = new List<(string Value, string Text)> { ("Top", "Top N"), ("Bottom", "Bottom N") };
+        if (stored != null && group.CanRemoveRank) choices.Add((RemoveRanking, "Remove ranking"));
+        foreach (var (value, text) in choices) direction.Items.Add(new ComboBoxItem { Content = text, Tag = value });
+        direction.SelectedIndex = stored == "Bottom" ? 1 : 0;
+        string Chosen() => (string)((ComboBoxItem)direction.SelectedItem).Tag;
         content.Children.Add(ParameterLabel("_Show the groups", direction));
         content.Children.Add(direction);
-        var count = Named(new TextBox { MaxLength = 5, Text = group.EditableRankCount!.Value.ToString(CultureInfo.InvariantCulture) }, "Number of groups (N)", id + "Count");
-        content.Children.Add(ParameterLabel("_Number of groups (N)", count));
+        int initial = stored == null ? NewRankCount : group.EditableRankCount!.Value;
+        var count = Named(new TextBox { MaxLength = 5, Text = initial.ToString(CultureInfo.InvariantCulture) }, "Number of groups (N)", id + "Count");
+        var countLabel = ParameterLabel("_Number of groups (N)", count);
+        content.Children.Add(countLabel);
         content.Children.Add(count);
-        var note = new TextBlock { Text = "The summary that ranks the groups and the choice for the other groups stay as they are.", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 0) };
+        var note = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 0) };
+        AutomationProperties.SetAutomationId(note, id + "Note");
         UseDesignerTextColor(note);
         content.Children.Add(note);
 
-        direction.SelectionChanged += (_, _) => status("");
+        void ShowChoice()
+        {
+            bool remove = Chosen() == RemoveRanking;
+            count.IsEnabled = countLabel.IsEnabled = !remove;
+            note.Text = remove ? "The ranking no longer limits which groups print."
+                : stored == null ? "Sum of " + group.RankField + " ranks the groups. All other groups will be left out."
+                : "The summary that ranks the groups and the choice for the other groups stay as they are.";
+            // Focus starts on the count, past the note. A screen reader gets its text from either input.
+            AutomationProperties.SetHelpText(direction, note.Text);
+            AutomationProperties.SetHelpText(count, note.Text);
+        }
+        ShowChoice();
+        direction.SelectionChanged += (_, _) => { status(""); ShowChoice(); };
         count.TextChanged += (_, _) => status("");
+        void Submit(string order, TemplateGroupOrderDetails? details, Control retry)
+        {
+            if (RootLayout.Revision != revision || ParameterScope != scope) { status("The report changed. Close the dialog and try again."); return; }
+            var change = new TemplateGroupOrderChange { Scope = scope, Group = group.Id, Order = order, Details = details };
+            if (setGroupOrder(change) is string error) { status(error); retry.Focus(); return; }
+            window.DialogResult = true;
+        }
         ok.Click += (_, _) =>
         {
+            string order = Chosen();
+            // A removal ignores the count, also one that is not valid.
+            if (order == RemoveRanking) { Submit(order, null, direction); return; }
             if (!int.TryParse(count.Text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int n) || n < 1 || n > MaximumRankCount)
             {
                 status(FormattableString.Invariant($"Enter a whole number from 1 to {MaximumRankCount}."));
@@ -294,15 +326,12 @@ internal sealed partial class TemplateView
                 count.SelectAll();
                 return;
             }
-            string order = (string)((ComboBoxItem)direction.SelectedItem).Tag;
             if (order == stored && n == group.EditableRankCount) { window.DialogResult = false; return; }
-            if (RootLayout.Revision != revision || ParameterScope != scope) { status("The report changed. Close the dialog and try again."); return; }
-            var change = new TemplateGroupOrderChange { Scope = scope, Group = group.Id, Order = order, Details = new TemplateGroupOrderDetails { RankCount = n } };
-            if (setGroupOrder(change) is string error) { status(error); count.Focus(); return; }
-            window.DialogResult = true;
+            Submit(order, new TemplateGroupOrderDetails { RankCount = n }, count);
         };
         window.ContentRendered += (_, _) => { count.Focus(); count.SelectAll(); };
         window.ShowDialog();
-        changeGroupRanking.Focus();
+        // A change can leave the group without a ranking command.
+        if (!changeGroupRanking.Focus()) FocusOutline();
     }
 }

@@ -8,14 +8,25 @@ public sealed partial class ReportDocument
         ArgumentNullException.ThrowIfNull(change);
         var (part, layout) = WritableScope(change.Scope);
         var group = layout.Groups.FirstOrDefault(g => g.Id == change.Group);
+        if (change.Order == "Unranked")
+        {
+            if (change.Details != null || group is not { CanRemoveRank: true } ||
+                !part.GroupRankSorts.TryGetValue(group.Id, out var removal))
+                throw new ArgumentException("Choose a removable ranking and omit the order details.");
+            return WriteContents(part, ContentsCodec.Encode(removal.Write(part.Payload, 0, false), part.Envelope));
+        }
         if (change.Order is "Top" or "Bottom")
         {
-            if (group?.EditableRankCount == null || !part.GroupRanks.TryGetValue(group.Id, out var rank))
-                throw new ArgumentException("Choose a group with an editable Top N or Bottom N.");
             if (change.Details is not { RankCount: int count, Named: null, Others: null, OthersName: null, Formula: null, Syntax: null }
                 || count is < 1 or > short.MaxValue)
                 throw new ArgumentException("A Top N or Bottom N takes only a count from 1 to 32767.");
-            var payload = rank.Write(part.Payload, count, change.Order == "Bottom");
+            bool bottom = change.Order == "Bottom";
+            byte[]? payload;
+            if (group?.EditableRankCount != null && part.GroupRanks.TryGetValue(group.Id, out var rank))
+                payload = rank.Write(part.Payload, count, bottom);
+            else if (group?.RankField != null && part.GroupRankSorts.TryGetValue(group.Id, out var creation))
+                payload = creation.Write(part.Payload, count, bottom);
+            else throw new ArgumentException("Choose a group that supports Top N or Bottom N.");
             return payload == null ? (byte[])original.Clone() : WriteContents(part, ContentsCodec.Encode(payload, part.Envelope));
         }
         if (change.Details?.RankCount != null)

@@ -124,7 +124,7 @@ internal static class ObjectPropertySheet
         {
             Add("RowLevels", tab, "Row levels", string.Join("\n", cube.Rows));
             Add("ColumnLevels", tab, "Column levels", string.Join("\n", cube.Columns));
-            Add("CubeFilters", tab, "Filters", string.Join("\n", cube.Filters.Select(f => f.Member == null ? f.Dimension : f.Dimension + " = " + f.Member)));
+            Add("CubeFilters", tab, "Filters", cube.FilterDescription);
             Add("DataCells", tab, "Data cell definitions", Number(cube.DataCells));
         }
         else if (obj.Kind == "OLAP grid") Add("CubeLayout", tab, "Cube layout", obj.Detail);

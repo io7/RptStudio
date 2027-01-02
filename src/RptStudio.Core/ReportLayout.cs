@@ -633,7 +633,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
         if (NativeRecordSorts.ReadBlock(part, sorts, groups) is { } block)
         {
             part.RecordSortWriter = NativeRecordSorts.Read(part, sorts, groups, block);
-            if (linkedParameterIds != null && block.SummaryCount > 0) NativeGroupRank.Describe(part, report, groups, block);
+            if (linkedParameterIds != null && groups.Length > 0) NativeGroupRank.Describe(part, report, groups, block);
         }
         var runningTotalOptions = linkedParameterIds == null ? null : RunningTotalOptions.For(part, nativeTotals, describedTotals);
         LayoutRunningTotalEntry[]? runningTotalEntries = null;

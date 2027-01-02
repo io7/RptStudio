@@ -8,7 +8,7 @@ using static RptStudio.Tests.OleObjectFixture;
 
 namespace RptStudio.Tests;
 
-// Invented metafiles that draw several bitmaps, built from the record layouts in [MS-WMF].
+// Invented metafiles built from the record layouts in [MS-WMF].
 public sealed class MetafilePictureTests
 {
     private static readonly (byte, byte, byte) Red = (216, 31, 40), Green = (24, 151, 64), Blue = (20, 60, 200);
@@ -84,6 +84,48 @@ public sealed class MetafilePictureTests
     }
 
     [Fact]
+    public void ASingleBitmapAtTheOriginLeavesTheRestOfTheWindowTransparent()
+    {
+        using var image = Composed(Metafile(Window(20, 10), Draw(Dib(10, 10, Red), 0, 0, 10, 10)));
+        Assert.Equal((20, 10), (image.Width, image.Height));
+        for (int y = 0; y < 10; y++)
+            for (int x = 0; x < 20; x++)
+                Assert.Equal(x < 10 ? new SKColor(216, 31, 40) : new SKColor(0, 0, 0, 0), image.GetPixel(x, y));
+    }
+
+    [Theory]
+    [InlineData(false, 1, 1)]
+    [InlineData(true, -1, -1)]
+    public void ASingleInsetBitmapKeepsItsOffsetAndEveryPixel(bool device, int right, int down)
+    {
+        using var image = Composed(Metafile(Window(19 * right, 13 * down, left: -7, top: 5),
+            Draw(Marked(9, 6, topDown: device), -7 + 3 * right, 5 + 4 * down, 9 * right, 6 * down, device)));
+        Assert.Equal((19, 13), (image.Width, image.Height));
+        for (int y = 0; y < 13; y++)
+            for (int x = 0; x < 19; x++)
+            {
+                var color = image.GetPixel(x, y);
+                if (x is >= 3 and < 12 && y is >= 4 and < 10) Assert.Equal(Mark(x - 3, y - 4), color);
+                else Assert.Equal(0, color.Alpha);
+            }
+    }
+
+    [Theory]
+    [InlineData(5, 10)]
+    [InlineData(10, 12)]
+    [InlineData(20, 20)]
+    public void ASingleInsetBitmapCannotBeScaled(int width, int height)
+    {
+        var picture = Picture(Metafile(Window(24, 24), Draw(Dib(10, 10, Red), 2, 2, width, height)));
+        Assert.Null(picture.DataUrl);
+        Assert.Equal(PictureResource.Metafile, picture.Problem);
+    }
+
+    [Fact]
+    public void ASingleBitmapCannotAskForALargeEmptyWindow() => Assert.Equal(PictureResource.Metafile,
+        Picture(Metafile(Window(100, 100), Draw(Dib(1, 1, Red), 50, 50, 1, 1))).Problem);
+
+    [Fact]
     public void BitmapsOfDifferentResolutionKeepTheirPlacesAndEveryPixel()
     {
         // The left bitmap has one pixel in a unit and the right one half a pixel. Nothing is drawn between them.
@@ -133,7 +175,6 @@ public sealed class MetafilePictureTests
     [InlineData("compressed")]
     [InlineData("cut off")]
     [InlineData("no pixels")]
-    [InlineData("one in a part")]
     public void AMetafileThatNeedsMoreThanCopyingIsRefusedWhole(string change, bool drawn = false)
     {
         byte[] first = Draw(Dib(10, 10, Red), 0, 0, 10, 10), dib = Dib(10, 10, Green), second = Draw(dib, 10, 0, 10, 10), between = [];
@@ -155,7 +196,6 @@ public sealed class MetafilePictureTests
             case "compressed": second = Draw(compressed, 10, 0, 10, 10); break;
             case "cut off": second = Draw(dib[..^40], 10, 0, 10, 10); break;
             case "no pixels": second = Draw(empty, 10, 0, 10, 10); break;
-            case "one in a part": second = []; break;
         }
         var picture = Picture(Metafile(Window(20, 10), first, between, second));
         Assert.Equal(drawn, picture.DataUrl != null);

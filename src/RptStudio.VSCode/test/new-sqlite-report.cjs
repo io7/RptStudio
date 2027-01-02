@@ -94,7 +94,131 @@ async function testNewSqliteReport({page, palette, editor, history, saveFile, cl
   assert.deepEqual(await fs.readFile(database), before);
   assert.deepEqual(await fs.readFile(file), saved);
   await preview.getByRole('button', {name:'Return to design'}).click();
+  await preview.waitFor({state:'detached'});
+  await testGroupRanking({view, history, saveFile, closeFile, openFile}, file, layout, database);
+  assert.deepEqual(await fs.readFile(database), before);
+}
+
+async function testGroupRanking({view, history, saveFile, closeFile, openFile}, file, original, database) {
+  const field = 'customer.tier', sum = 'customer.credit_limit';
+  const selectGroup = () => view.locator('#object-picker').selectOption({label:'Group by ' + field});
+  const button = name => view.getByRole('button', {name, exact:true});
+  const dialog = () => view.getByRole('dialog', {name:'Top N or Bottom N of the group on ' + field, exact:true});
+  const direction = () => dialog().getByRole('combobox', {name:'Print the groups'});
+  const count = () => dialog().getByLabel('Number of groups (N)', {exact:true});
+  async function apply() {
+    await dialog().getByRole('button', {name:'OK', exact:true}).click();
+    await dialog().waitFor({state:'detached'});
+  }
+  async function ordinary() {
+    await button('Rank groups…').waitFor();
+    assert.ok(await view.getByRole('radio', {name:'Ascending', exact:true}).isChecked());
+    assert.ok(await button('Specified order or formula…').isEnabled());
+  }
+  async function ranked(order) {
+    await view.locator('#properties').getByText('Group order: ' + order, {exact:true}).waitFor();
+    assert.ok(await button('Change Top N or Bottom N…').isEnabled());
+    assert.equal(await button('Rank groups…').count(), 0);
+  }
+  async function saveRank(direction, count) {
+    await saveFile(file);
+    await closeFile(file);
+    const bytes = await fs.readFile(file);
+    const layout = await run('inspect', bytes);
+    const [group] = layout.groups;
+    const order = direction + ' ' + count;
+    assert.equal(group.order, order);
+    assert.equal(group.editableRankCount, count);
+    assert.equal(group.canRemoveRank, true);
+    assert.equal(group.rankField, undefined);
+    assert.ok(!group.canSetOrder && !group.canEditOrder);
+    assert.deepEqual(layout.recordSorts, {
+      keys:[{kind:'Summary', field, direction:order, rankedBy:'Sum of ' + sum}], unreadable:0
+    });
+    return bytes;
+  }
+  async function printed(report, sqlitePath) {
+    const result = sqlitePath
+      ? await run('print-sqlite', report, {path:sqlitePath, ranges:{}, data:{rows}})
+      : await run('print-report', report, {rows});
+    assert.deepEqual(result.warnings, []);
+    const page = await run('print-page', Buffer.from(result.pdf, 'base64'), 1);
+    assert.equal(page.count, 1);
+    return page.text.trim().replace(/\s+/g, ' ');
+  }
+
+  // Six tiers make the default Top 5 omit one. Gold has the smallest individual credit,
+  // but its two rows together outrank Silver, the group with the smallest sum.
+  const rows = [['Gold','Ash',12], ['Silver','Elm',18], ['Gold','Oak',13], ['Bronze','Pine',30],
+    ['Amber','Fir',22], ['Pearl','Yew',19], ['Jade','Beech',27]]
+    .map(([tier, name, credit]) => ({[field]:tier, 'customer.name':name, [sum]:credit}));
+  const amber = 'Amber Fir 22.00 22.00', bronze = 'Bronze Pine 30.00 30.00';
+  const gold = 'Gold Ash 12.00 Oak 13.00 25.00', jade = 'Jade Beech 27.00 27.00';
+  const pearl = 'Pearl Yew 19.00 19.00', silver = 'Silver Elm 18.00 18.00';
+
+  assert.equal(original.groups[0].rankField, sum);
+  assert.ok(!original.groups[0].canRemoveRank);
+  await selectGroup();
+  await ordinary();
+  await button('Rank groups…').click();
+  assert.equal(await direction().inputValue(), 'Top');
+  assert.equal(await count().inputValue(), '5');
+  assert.ok((await dialog().innerText()).includes('Sum of ' + sum));
+  assert.deepEqual(await direction().locator('option').allTextContents(), ['Top N', 'Bottom N']);
+  await apply();
+  await ranked('Top 5');
+  await history('Undo');
+  await ordinary();
+  await history('Redo');
+  await ranked('Top 5');
+  const top = await saveRank('Top', 5);
+  assert.equal(await printed(top), [bronze, jade, gold, amber, pearl].join(' '));
+  // Refresh replaces the supplied rows. Both SQLite tiers fit, in descending subtotal order.
+  assert.equal(await printed(top, database), 'Strategic Alpha 100.00 Cedar -25.00 75.00 Key Birch 50.00 50.00');
+
+  view = await openFile(file);
+  await selectGroup();
+  await ranked('Top 5');
+  await button('Change Top N or Bottom N…').click();
+  await direction().selectOption({label:'Bottom N'});
+  await count().fill('1');
+  await apply();
+  await ranked('Bottom 1');
+  await history('Undo');
+  await ranked('Top 5');
+  await history('Redo');
+  await ranked('Bottom 1');
+  const bottom = await saveRank('Bottom', 1);
+  assert.equal(await printed(bottom), silver);
+
+  view = await openFile(file);
+  await selectGroup();
+  await ranked('Bottom 1');
+  await button('Change Top N or Bottom N…').click();
+  assert.equal(await direction().inputValue(), 'Bottom');
+  assert.equal(await count().inputValue(), '1');
+  // Removal must ignore an unfinished edit to the count.
+  await count().fill('');
+  await direction().selectOption({label:'Remove ranking'});
+  assert.ok(!await count().isVisible() || await count().isDisabled());
+  await apply();
+  await ordinary();
+  await history('Undo');
+  await ranked('Bottom 1');
+  await history('Redo');
+  await ordinary();
+  await saveFile(file);
   await closeFile(file);
+  const restored = await fs.readFile(file);
+  const unranked = await run('inspect', restored);
+  assert.deepEqual(unranked.groups, original.groups);
+  assert.deepEqual(unranked.recordSorts, original.recordSorts);
+  assert.equal(await printed(restored), [amber, bronze, gold, jade, pearl, silver].join(' '));
+  view = await openFile(file);
+  await selectGroup();
+  await ordinary();
+  await closeFile(file);
+  console.log('Installed VS Code ranked a new group by its sum, reopened Bottom 1 and restored all groups after removal.');
 }
 
 module.exports = {testNewSqliteReport};
