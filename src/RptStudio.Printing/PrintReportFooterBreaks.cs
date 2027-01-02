@@ -361,7 +361,8 @@ internal sealed class PrintReportFooterBreaks : IDisposable
         return source;
     }
 
-    internal static IEnumerable<(SubreportObject Placement, ReportDefinition Child, LayoutObject? Design)> Placements(ReportDefinition report, ReportLayout? layout)
+    internal static IEnumerable<(SubreportObject Placement, ReportDefinition Child, LayoutObject? Design)> Placements(ReportDefinition report, ReportLayout? layout,
+        bool includeOnDemand = false)
     {
         for (int i = 0; i < report.Sections.Count; i++)
         {
@@ -370,7 +371,7 @@ internal sealed class PrintReportFooterBreaks : IDisposable
             foreach (var placement in report.Sections[i].Objects.OfType<SubreportObject>())
             {
                 var item = design?.ElementAtOrDefault(index++);
-                if (!placement.OnDemand && placement.Report is { } child) yield return (placement, child, item);
+                if ((includeOnDemand || !placement.OnDemand) && placement.Report is { } child) yield return (placement, child, item);
             }
         }
     }

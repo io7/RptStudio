@@ -210,7 +210,7 @@ public sealed partial class ControlTests
         Assert.Equal("Pm-" + CitySource, target.Parameter);
         var two = ReportDocument.Open(one.SetSubreportLink(new(Placement(one, "ByCity").Id, target.Parameter, NameSource, "Add")));
         Assert.Contains(Placement(two, "ByName").SubreportLinks!, l => l.Parameter == target.Parameter && l.Source == CitySource);
-        Assert.Contains(Placement(two, "ByCity").SubreportLinks!, l => l.Parameter == target.Parameter && l.Source == NameSource && !l.CanRemove);
+        Assert.Contains(Placement(two, "ByCity").SubreportLinks!, l => l.Parameter == target.Parameter && l.Source == NameSource && l.CanRemove);
     }
 
     [Theory]

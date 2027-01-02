@@ -15,6 +15,21 @@ namespace RptStudio.Printing;
 
 internal static class PrintSubreportParameters
 {
+    // The converter infers a parent source from a Pm- name. A verified placement link table
+    // takes precedence for link-created parameters. An explicit preview answer still wins.
+    internal static void RespectRemovedLinks(ReportDefinition report, ReportLayout layout)
+    {
+        if (layout.Subreports.Count == 0) return;
+        foreach (var (placement, child, design) in PrintReportFooterBreaks.Placements(report, layout, includeOnDemand: true))
+        {
+            if (design?.LinkTable is { } links)
+                foreach (string name in links.UnlinkedParameters)
+                    if (!placement.Links.ContainsKey(name)) placement.ParameterValueOverrides.TryAdd(name, null);
+            if (layout.Subreports.FirstOrDefault(s => s.Id == design?.SubreportId) is { } embedded)
+                RespectRemovedLinks(child, embedded.Layout);
+        }
+    }
+
     // SP40 AccSub prints the empty parent detail once. Its absent database
     // key supplies no linked child, even when the child has a visible border.
     // Leave the normal row and its parameter alone, including real zero keys.

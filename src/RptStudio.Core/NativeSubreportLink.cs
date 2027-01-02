@@ -37,7 +37,8 @@ public sealed record SubreportFieldLink(string Parameter, string Source, byte Ty
 
 internal static class NativeSubreportLink
 {
-    internal sealed record Table(int Start, int End, IReadOnlyList<SubreportFieldLink> Existing, IReadOnlyList<SubreportLinkParameter> Available);
+    internal sealed record Table(int Start, int End, IReadOnlyList<SubreportFieldLink> Existing, IReadOnlyList<SubreportLinkParameter> Available,
+        IReadOnlyList<string> UnlinkedParameters);
 
     /// <summary>SP40's name for the parameter a link creates: <c>Pm-Table.Column</c>, <c>Pm-@Formula</c> or <c>Pm-?Parameter</c>.</summary>
     internal static string NewParameterName(string source) => "Pm-" + source;
@@ -115,8 +116,8 @@ internal static class NativeSubreportLink
                 NativeSubreportSelection.Find(selection.Text, selectionField, matches[0].Name) != null);
             found.Add(new(matches[0].Name, field.Source, field.Type) { RecordIndex = i, SelectData = filtered, SelectionField = selectionField, Selection = selected,
                 CanSetSelection = canSelect,
-                // Removing a link would strand its Pm- parameter, which Field Explorer cannot delete.
-                CanRemove = (direct || canSelect) && named.TryGetValue(matches[0].Name, out var target) && target.StoredType == field.ParameterType });
+                CanRemove = (direct || canSelect) && named.TryGetValue(matches[0].Name, out var target) &&
+                    (target.StoredType == field.ParameterType || target.HasKnownLinkDefinition && target.PmType == field.ParameterType) });
         }
         var unique = found.GroupBy(link => link.Parameter, StringComparer.OrdinalIgnoreCase)
             .Where(group => group.Count() == 1).Select(group => group.First()).ToArray();
@@ -124,8 +125,10 @@ internal static class NativeSubreportLink
         var available = targets.Where(p => length < ushort.MaxValue && !links.ContainsKey(p.Name) && fieldTypes.Contains((p.ScalarType ?? p.PmType)!.Value))
             .OrderBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
             .Select(p => new SubreportLinkParameter(p.Name, (p.ScalarType ?? p.PmType)!.Value) { EngineId = p.Id, CanSetSelection = selection != null }).ToArray();
-        // An empty table still takes a link to a new parameter.
-        return new(start, end, unique, available);
+        // Removing a link leaves the declaration in the child for formulas, other placements and relinking.
+        // Its absence here matters even if there is no longer a compatible source to offer in the dialog.
+        var unlinked = targets.Where(p => p.HasKnownLinkDefinition && !links.ContainsKey(p.Name)).Select(p => p.Name).ToArray();
+        return new(start, end, unique, available, unlinked);
     }
 
     internal static byte[] Add(ReportDefinitionPart part, Table table, SubreportLinkParameter target, SubreportLinkField field)

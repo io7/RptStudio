@@ -7,6 +7,9 @@ internal sealed record NativeLinkParameter(int Id, string Name, byte? ScalarType
     internal NativeParameterPrompt? Prompt { get; init; }
     /// <summary>The value type of a <c>Pm-</c> parameter that a subreport link can feed, or null.</summary>
     internal byte? PmType { get; init; }
+    // A name alone can also be an older, implicit link. Only the marked definition
+    // distinguishes a link-created parameter from one that just shares its name.
+    internal bool HasKnownLinkDefinition { get; init; }
     /// <summary>
     /// The value type of an ordinary parameter whose stored links stay readable and removable, or null. It is
     /// <see cref="ScalarType"/>, and also a range parameter, which earlier versions linked.
@@ -44,8 +47,9 @@ internal sealed record NativeLinkParameter(int Id, string Name, byte? ScalarType
         bool single = one && record.Data.Length - at >= 10 && record.ReadInt16BE(at + 8) == 0;
         bool pm = header.Name.StartsWith("Pm-", StringComparison.OrdinalIgnoreCase);
         bool stored = one && record.ReadInt16BE(at) == 0 && !pm;
-        // SP40 sets the word after the prompt text on a parameter that a link created, and makes it nullable.
-        bool fed = single && pm && (record.ReadInt16BE(at) == 0 || LinkMark(record, header.AfterId));
+        // SP40 sets the word after the prompt text even for a non-nullable link parameter.
+        bool created = single && pm && LinkMark(record, header.AfterId);
+        bool fed = created || single && pm && record.ReadInt16BE(at) == 0;
         NativeParameterPrompt? prompt = null;
         if (at >= 0 && record.Data.Length - at >= 14 && record.ReadInt16BE(at + 4) <= 1 &&
             record.ReadInt16BE(at + 6) <= 1 && record.ReadInt16BE(at + 8) <= 1)
@@ -56,7 +60,8 @@ internal sealed record NativeLinkParameter(int Id, string Name, byte? ScalarType
                     record.ReadInt16BE(record.Data.Length - 2) == 1) { Choices = StaticChoices(record) };
         }
         return new(header.Id, header.Name, stored && single ? header.Type : null)
-            { Prompt = prompt, PmType = fed ? header.Type : null, StoredType = stored ? header.Type : null };
+            { Prompt = prompt, PmType = fed ? header.Type : null, StoredType = stored ? header.Type : null,
+                HasKnownLinkDefinition = created && NativeSubreportLink.NewParameterType(header.Type) != null };
     }
 
     // The values of a list that refuses any other answer, in the dialog's invariant text. Null when the parameter
