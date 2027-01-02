@@ -80,7 +80,7 @@ internal sealed record NativeOleObject(bool Linked, string? Type, string? Source
 
     /// <summary>
     /// The first stored presentation that the editors and the PDF can draw, as a complete BMP file, or as a PNG file when
-    /// it is composed of several bitmaps. An object can store
+    /// it needs a canvas for placement. An object can store
     /// its content, an icon and a thumbnail. The first one says which of them it shows, so another kind never stands in.
     /// </summary>
     internal static byte[]? Presentation(Storage storage, int maxSize, ref int read, out string? problem)
@@ -124,11 +124,16 @@ internal sealed record NativeOleObject(bool Linked, string? Type, string? Source
         {
             var placed = Bitmaps(picture, out int width, out int height);
             // Windows can still print a metafile that is refused here, so the problem stays the same whatever the reason.
-            if (placed.Count > 1) return Compose(picture, placed, width, height, read) is { } composed ? (composed, null) : (null, PictureResource.Metafile);
-            // A single picture has to fill the whole window.
-            if (placed.Count == 0 || placed[0] is var only && (only.X, only.Y, only.Width, only.Height) != (0, 0, width, height))
-                return (null, PictureResource.Metafile);
-            picture = picture.Slice(placed[0].Start, placed[0].Length);
+            if (placed.Count == 0) return (null, PictureResource.Metafile);
+            var first = placed[0];
+            if (placed.Count > 1 || (first.Width, first.Height) != (width, height))
+            {
+                // For a lone inset bitmap require one window unit per source pixel on both axes.
+                if (placed.Count == 1 && (first.Width, first.Height) != (first.Columns, first.Rows))
+                    return (null, PictureResource.Metafile);
+                return Compose(picture, placed, width, height, read) is { } composed ? (composed, null) : (null, PictureResource.Metafile);
+            }
+            picture = picture.Slice(first.Start, first.Length);
         }
         else if (format != dib) return (null, format == enhancedMetafile ? PictureResource.Metafile : PictureResource.UnknownFormat);
         if (Bitmap(picture) is not { } bitmap) return (null, PictureResource.Damaged);
