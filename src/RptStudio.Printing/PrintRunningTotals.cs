@@ -246,7 +246,9 @@ internal sealed partial class PrintRunningTotals
     // The formulas the totals read, with the neighboring records and group names they need. They
     // depend on the design only, so an embedded subreport finds them once for all its instances.
     private sealed record Reading(List<Total> Usable, List<FormulaEngine.Rule> Rules,
-        HashSet<FormulaEngine.AdjacentField> Neighbors, HashSet<FormulaEngine.GroupField> Names);
+        List<Neighbor> Neighbors, HashSet<FormulaEngine.GroupField> Names);
+    // A field read on the record before or after. A formula field has its formula and the kind of its result.
+    private sealed record Neighbor(FormulaEngine.AdjacentField Field, ReportFormula? Formula, int Kind);
     private Reading? instances;
 
     private Reading Read(XDocument source, List<string> warnings)
@@ -299,7 +301,29 @@ internal sealed partial class PrintRunningTotals
             foreach (var formula in reads) rules.TryAdd(Key(formula), new(Key(formula), formula));
             usable.Add(total);
         }
-        return new(usable, rules.Values.ToList(), neighbors, names);
+        return new(usable, rules.Values.ToList(), Ordered(neighbors), names);
+    }
+
+    // A formula field can read a neighbor itself. The neighbors it reads come before it.
+    private List<Neighbor> Ordered(IEnumerable<FormulaEngine.AdjacentField> neighbors)
+    {
+        var ordered = new List<Neighbor>();
+        var visited = new HashSet<FormulaEngine.AdjacentField>();
+        foreach (var neighbor in neighbors) Visit(neighbor);
+        return ordered;
+
+        void Visit(FormulaEngine.AdjacentField neighbor)
+        {
+            if (!visited.Add(neighbor)) return;
+            if (!neighbor.Name.StartsWith('@') || !layout.Formulas.TryGetValue(neighbor.Name[1..], out var formula))
+            {
+                ordered.Add(new(neighbor, null, 0));
+                return;
+            }
+            foreach (var inner in PrintGroupSelection.Dependencies(formula, layout.Formulas, layout.Functions).SelectMany(c => c.Adjacent)) Visit(inner);
+            int kind = formula.ResultKind != 0 ? formula.ResultKind : FormulaEngine.CheckFormulas([formula], layout.Inputs?.Types, layout.Functions)[0].ResultKind;
+            ordered.Add(new(neighbor, formula, kind));
+        }
     }
 
     // Each usable total's value after each printed record, in print order, or null for a total that
@@ -519,27 +543,30 @@ internal sealed partial class PrintRunningTotals
             .ToDictionary(p => p.Name, p => (object?)p.Value, StringComparer.OrdinalIgnoreCase);
     }
 
-    // Previous and Next read the neighboring printed records, formulas included.
-    private void BindNeighbors(HashSet<FormulaEngine.AdjacentField> neighbors, Dictionary<string, object?>[] inputs, PrintClock clock)
+    // Previous and Next read the neighboring printed records, formulas included. A formula's value keeps its type, as in
+    // the formats (PrintOrderedFormats): a date as a text compares with no date. Where the formula fails on the neighbor,
+    // the input stays away, so a condition that reads it there fails too and the total warns.
+    private void BindNeighbors(List<Neighbor> neighbors, Dictionary<string, object?>[] inputs, PrintClock clock)
     {
-        var computedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var neighbor in neighbors)
+        var computedFormulas = new Dictionary<string, FormulaEngine.Answer[]>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (field, formula, kind) in neighbors)
         {
-            string name = neighbor.Name;
-            if (name.StartsWith('@') && computedNames.Add(name) && layout.Formulas.TryGetValue(name[1..], out var formula))
-            {
-                var answers = Evaluate([new(name, formula)], inputs, clock);
-                for (int i = 0; i < inputs.Length; ++i)
-                    inputs[i][name] = answers[i][name].Error == null ? answers[i][name].Value : null;
-            }
-            int step = neighbor.Operation.StartsWith("Previous", StringComparison.Ordinal) ? -1 : 1;
-            bool nullCheck = neighbor.Operation.EndsWith("IsNull", StringComparison.Ordinal);
-            var values = inputs.Select(input => input.GetValueOrDefault(name)).ToArray();
+            string name = field.Name, input = "\u0001" + field.Operation + ":" + name;
+            FormulaEngine.Answer[]? answers = null;
+            if (formula != null && !computedFormulas.TryGetValue(name, out answers))
+                computedFormulas[name] = answers = Evaluate([new(name, formula)], inputs, clock).Select(row => row[name]).ToArray();
+            int step = field.Operation.StartsWith("Previous", StringComparison.Ordinal) ? -1 : 1;
+            bool nullCheck = field.Operation.EndsWith("IsNull", StringComparison.Ordinal);
             for (int i = 0; i < inputs.Length; ++i)
             {
                 int other = i + step;
-                var value = other >= 0 && other < inputs.Length ? values[other] : null;
-                inputs[i]["\u0001" + neighbor.Operation + ":" + name] = nullCheck ? value is null or JsonElement { ValueKind: JsonValueKind.Null } : value;
+                object? value = null;
+                if (other >= 0 && other < inputs.Length)
+                {
+                    if (answers?[other].Error != null) continue;
+                    value = answers == null ? inputs[other].GetValueOrDefault(name) : PrintOrderedFormats.Typed(answers[other], kind);
+                }
+                inputs[i][input] = nullCheck ? value is null or JsonElement { ValueKind: JsonValueKind.Null } : value;
             }
         }
     }

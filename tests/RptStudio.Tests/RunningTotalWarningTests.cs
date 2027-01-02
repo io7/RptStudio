@@ -107,6 +107,22 @@ public sealed partial class RunningTotalWarningTests
         Assert.Equal(new[] { "1 Alder 3 3 1", "1 Birch 5 8 2", "1 Cedar 2 10 1", "1 Dogwood 4 14 2", "1 Elm 6 20 3" }, Details(lines));
     }
 
+    // A definition whose change-of-field condition names a formula field is read and computed: @Doubled
+    // is 2 for the first two records and 6 for the others. The editors do not write such a definition.
+    [Theory]
+    [InlineData("Reset", "1 2 1 2 3")]
+    [InlineData("Evaluate", "1 1 2 2 2")]
+    public async Task AStoredChangeOfAFormulaFieldIsComputed(string condition, string counts)
+    {
+        RunningTotalTrigger change = new(1, Field: "@Doubled");
+        var count = condition == "Reset" ? new MadeTotal("DoubledCount", 6, "Stock.Item", AggregateFunction.Count, Reset: change)
+            : new MadeTotal("DoubledCount", 6, "Stock.Item", AggregateFunction.Count, Evaluate: change);
+        var (lines, warnings) = await Print([QtySum, count], Rows(cedarBin: "3"));
+        Assert.Empty(warnings);
+        string[] sums = ["3 3", "5 8", "2 10", "4 14", "6 20"];
+        Assert.Equal(Stock.Zip(sums, counts.Split(' ')).Select(p => $"1 {p.First.Item} {p.Second} {p.Third}"), Details(lines));
+    }
+
     // A change-of-field condition on a formula that fails on a record keeps the converter's
     // expression and warns (review of PR #137 at 42a0bb1, L-B: the mutation CF-error-silent, which
     // drops this check, survived every test). @Doubled = {Stock.Bin} * 2 fails on Cedar's text.

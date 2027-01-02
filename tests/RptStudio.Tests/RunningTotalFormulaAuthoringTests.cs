@@ -181,6 +181,24 @@ public sealed class RunningTotalFormulaAuthoringTests
             Evaluate: new(Field: "Entry.Item") { Formula = "{Entry.Units} > 2", Syntax = "Crystal" })));
     }
 
+    // Nothing shows how Crystal stores a change of a formula field. A condition formula does the comparison instead.
+    [Fact]
+    public void AChangeOfAFormulaFieldIsRefusedAndAConditionFormulaTakesItsPlace()
+    {
+        var doc = ReportDocument.Open(Ledger().SetScript(new("", "Twice", "Crystal", "Number", "{Entry.Amount} * 2")));
+        var request = new NewRunningTotal("", "Runs", "Entry.Amount", "Sum");
+        var change = new RunningTotalWhen(Field: "@Twice");
+        Assert.Equal("The reset condition cannot be a change of the formula field {@Twice}. Use a formula that compares it with the record before, such as {@Twice} <> Previous({@Twice}).",
+            Assert.Throws<ArgumentException>(() => doc.InsertRunningTotal(request with { Reset = change })).Message);
+        Assert.Equal("The evaluate condition cannot be a change of the formula field {@Twice}. Use a formula that compares it with the record before.",
+            Assert.Throws<ArgumentException>(() => doc.InsertRunningTotal(request with { Evaluate = change })).Message);
+
+        var compared = new RunningTotalWhen { Formula = "{@Twice} <> Previous({@Twice})", Syntax = "Crystal" };
+        var entry = ReportDocument.Open(doc.InsertRunningTotal(request with { Reset = compared })).Layout.RunningTotalEntries!.Single(e => e.Name == "Runs");
+        Assert.Equal(compared, entry.Reset);
+        Assert.True(entry.CanEdit);
+    }
+
     [Fact]
     public void AFormulaIsSummedOnlyWhenNothingItReachesIsKnownLater()
     {

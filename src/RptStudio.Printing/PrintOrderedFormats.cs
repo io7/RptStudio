@@ -469,7 +469,7 @@ internal sealed partial class PrintOrderedFormats
     }
 
     // The value of a formula as the input of another one. An answer that is a date has it as a text for people too.
-    private static object? Typed(FormulaEngine.Answer answer, int kind) =>
+    internal static object? Typed(FormulaEngine.Answer answer, int kind) =>
         answer.Iso != null && DateTime.TryParse(answer.Iso, CultureInfo.InvariantCulture, DateTimeStyles.None, out var moment) ? Moment(moment, kind)
         : kind == 2 && answer.Value.ValueKind == JsonValueKind.Number ? new { currency = answer.Value } : answer.Value;
 
