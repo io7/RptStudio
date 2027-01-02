@@ -18,8 +18,8 @@ namespace RptStudio.Printing;
 //
 // So each section that prints also writes the footer's record texts, unseen, for its own record.
 // After pagination every footer takes the texts of the last section on its page, and a page that a
-// break row ended gets a copy of the footer. For a database picture the detail supplies the image
-// and the footer supplies its position. A footer with a part that cannot be worked out here is
+// break row ended gets a copy of the footer. For a database picture the detail or group section
+// supplies the image and the footer supplies its position. A footer with an unknown part is
 // copied only from the last page, and only for the same last record.
 //
 // A page footer without a field is a band of the page, and prints outside the records. The result of a
@@ -44,7 +44,7 @@ internal sealed partial class PrintPageFooterRecords
         internal readonly Dictionary<int, Parts> Records = [];
         // Text boxes that have to stay in the footer until every page has its copy.
         internal readonly Dictionary<int, string> HideWhen = [];
-        // Database pictures evaluated in the detail row, in print order.
+        // Database pictures evaluated in detail and group rows, in print order.
         internal readonly HashSet<int> Pictures = [];
         // The texts that show a page number, and whether their bookmark has it as well.
         internal readonly Dictionary<int, (bool Text, bool Bookmark)> PageNumbers = [];
@@ -64,7 +64,7 @@ internal sealed partial class PrintPageFooterRecords
 
     // The object flow, the formats, the drill-down links and the record errors keep their values for
     // a record in the tooltip and the bookmark.
-    private sealed record Parts(bool Text, bool Style, bool Tooltip, bool Bookmark, bool Link, bool TextOnPage, bool BookmarkOnPage);
+    private sealed record Parts(bool Text, bool Style, bool Tooltip, bool Bookmark, bool Link, bool TextOnPage, bool BookmarkOnPage, bool MaskedCounter);
     private sealed record Shown(string Text, string Tooltip, string Bookmark, string? Hyperlink, string? BookmarkLink, StyleInfo Style, bool Visible);
     private sealed record Section(int Record, Dictionary<int, Shown> Texts)
     {
@@ -156,18 +156,29 @@ internal sealed partial class PrintPageFooterRecords
         {
             var item = items[id];
             bool box = item.Name.LocalName == "Textbox";
+            string hidden = Hidden(item);
+            bool conditional = id < next.PageBand && hidden is not ("True" or "False");
+            // A hidden growing box must stay empty while the engine measures it.
+            // SuppressTextbox keeps this condition on the value as well as on the box.
+            bool measured = item.Element(ns + "CanGrow") is { } grow && !grow.Value.Trim().Equals("false", StringComparison.OrdinalIgnoreCase);
+            bool defer = conditional && data is not { Rows.Count: 0 } && box &&
+                (!measured || Expression(item, "Value").StartsWith($"=IIF({hidden}, Nothing, ", StringComparison.Ordinal)) &&
+                Look("Visibility") is { Known: true, Record: true, Page: false };
             // The text, its style, its link, and the marks that other passes leave in the tooltip and
             // the bookmark. Each part is judged by itself, so one that is unknown leaves the others.
             var value = Look("Value");
             // PrintVariables works this text out from the tooltip, with the number of its page.
             string? tooltip = item.Element(ns + "ToolTip")?.Value;
-            if (PrintVariables.IsMarked(tooltip)) next.Cover = false;
+            bool marked = PrintVariables.IsMarked(tooltip);
+            if (marked) next.Cover = false;
+            bool maskedCounter = defer && value.Page && !marked && AddMaskedCounter(item, id, hidden);
+            if (maskedCounter) value = new(false, false, true);
             if (variables?.ComputesText(tooltip) == true)
                 value = value.Known ? value with { Page = false } : new(false, false, true);
             var bookmark = Look("Bookmark");
             var parts = new Parts(box && Shows(value, true), Shows(Look("Style"), false), Shows(Look("ToolTip"), false), Shows(bookmark, box),
-                Shows(Look("Action"), false), value.Record && value.Page, bookmark.Record && bookmark.Page);
-            if (details != null && id < next.PageBand && item.Name.LocalName == "Image" &&
+                Shows(Look("Action"), false), value.Record && value.Page, bookmark.Record && bookmark.Page, maskedCounter);
+            if ((details != null || groups.Length > 0) && id < next.PageBand && item.Name.LocalName == "Image" &&
                 item.Element(ns + "Source")?.Value == "Database" && Hidden(item) == "False" &&
                 value is { Known: true, Record: true, Page: false } &&
                 PictureField().Match(Expression(item, "Value")) is { Success: true } field &&
@@ -176,12 +187,11 @@ internal sealed partial class PrintPageFooterRecords
             else if (!box) Judge(value);
             foreach (var other in item.Elements().Where(e => e.Name.LocalName is not ("Value" or "Style" or "ToolTip" or "Bookmark" or "Action" or "Visibility" or "ReportItems")))
                 Judge(Look(other.Name.LocalName));
-            string hidden = Hidden(item);
             if (id >= next.PageBand && ReadsField("=" + hidden)) first.Add(item);
-            if (id < next.PageBand && hidden is not ("True" or "False"))
+            if (conditional)
             {
                 next.Cover = false;
-                if (box && Look("Visibility") is { Known: true, Record: true, Page: false })
+                if (defer && value.Known)
                 {
                     next.HideWhen.Add(id, hidden);
                     item.Element(ns + "Visibility")!.Remove();
@@ -242,7 +252,10 @@ internal sealed partial class PrintPageFooterRecords
         for (int id = 0; id < items.Length; id++)
         {
             if (next.Pictures.Contains(id)) AddPictureSlot(items[id], Number(id));
-            Tag(items[id], $"F{Number(id)}");
+            // Selection or suppression can leave no printed section. Keep the footer's own
+            // visibility result alongside its bookmark until we know which record applies.
+            Tag(items[id], $"F{Number(id)}", next.HideWhen.TryGetValue(id, out var condition)
+                ? $"IIf({condition}, \"\", \"{prefix}V|\")" : null);
         }
         if (next.Breaks)
             foreach (var rectangle in breaks) Tag(rectangle, rectangle.Element(ns + "PageBreakAtEnd")?.Value == "true" ? "E" : "S");
@@ -385,7 +398,9 @@ internal sealed partial class PrintPageFooterRecords
             string hidden = Hidden(row);
             if (hidden == "True" || PrintBreakExpressions.IsBreakRow(row, ns)) return;
             string own = Number(copies++);
-            bool pictures = next.Pictures.Count > 0 && row.Parent?.Parent == details;
+            // A group header supplies its first record and a group footer its last, just as for text.
+            var section = row.Parent?.Parent;
+            bool pictures = next.Pictures.Count > 0 && (section == details || section?.Parent?.Name == ns + "TableGroup");
             var boxes = new List<XElement> { Unseen(new XElement(ns + "Textbox", new XElement(ns + "Value", "")),
                 (pictures ? "D" : "A") + own, "CStr(RowNumber(Nothing))") };
             if (pictures)
@@ -448,12 +463,25 @@ internal sealed partial class PrintPageFooterRecords
             return copy;
         }
 
+        // SuppressTextbox also blanks the value. Only the condition reads the record in
+        // these special fields. Read the unmasked counter in the page header, where the
+        // final count is known, and leave the original expression in place for layout.
+        bool AddMaskedCounter(XElement box, int id, string hidden)
+        {
+            string value = Expression(box, "Value"), mask = $"=IIF({hidden}, Nothing, ";
+            if (!value.StartsWith(mask, StringComparison.Ordinal) || !value.EndsWith(')')) return false;
+            string counter = value[mask.Length..^1];
+            if (counter is not ("Globals!PageNumber" or "Globals!TotalPages" or "\"Page \" & Globals!PageNumber & \" of \" & Globals!TotalPages") ||
+                box.Element(ns + "Bookmark") != null || box.Element(ns + "Style")?.Descendants().Any(e => e.Value.StartsWith('=')) == true) return false;
+            var copy = Unseen(box, "P" + Number(id), null);
+            copy.Element(ns + "Action")?.Remove();
+            copy.SetElementValue(ns + "Value", "=" + counter);
+            return AddToHeader([copy]);
+        }
+
         // A page number for each page, from copies in a page header of no height.
         bool AddPageNumbers()
         {
-            var header = xml.Element(ns + "PageHeader");
-            if (header?.Element(ns + "ReportItems")?.HasElements == true &&
-                (header.Element(ns + "PrintOnFirstPage")?.Value != "true" || header.Element(ns + "PrintOnLastPage")?.Value != "true")) return false;
             var copies = new List<XElement>();
             foreach (var (id, box) in numbers)
             {
@@ -470,6 +498,14 @@ internal sealed partial class PrintPageFooterRecords
                 }
                 copies.Add(copy);
             }
+            return AddToHeader(copies);
+        }
+
+        bool AddToHeader(List<XElement> copies)
+        {
+            var header = xml.Element(ns + "PageHeader");
+            if (header?.Element(ns + "ReportItems")?.HasElements == true &&
+                (header.Element(ns + "PrintOnFirstPage")?.Value != "true" || header.Element(ns + "PrintOnLastPage")?.Value != "true")) return false;
             if (header == null) xml.Add(header = new XElement(ns + "PageHeader", new XElement(ns + "Height", "0pt")));
             header.SetElementValue(ns + "PrintOnFirstPage", "true");
             header.SetElementValue(ns + "PrintOnLastPage", "true");
@@ -529,6 +565,7 @@ internal sealed partial class PrintPageFooterRecords
     {
         if (plan is not { } current) return;
         var footers = new List<(int Id, PageItem Item)>[pages.Count];
+        var visibleInFooter = new HashSet<PageItem>(ReferenceEqualityComparer.Instance);
         var bands = new List<(int Id, PageItem Item)>[pages.Count];
         var numbers = new Dictionary<int, (string Text, string Bookmark)>[pages.Count];
         // The last section of each row, the last one on each page, and the first of all.
@@ -563,7 +600,7 @@ internal sealed partial class PrintPageFooterRecords
             // The engine printed the last page's footer with the last record. Above a row that did not
             // fit it used that row, which shows in the parts that are not corrected here.
             int source = -1;
-            var pictures = last[target]?.Pictures;
+            var pictures = section.Pictures;
             if (current.Known && (current.Pictures.Count == 0 || pictures != null))
                 source = Enumerable.Range(0, pages.Count).Where(n => footers[n].Count > 0).OrderBy(n => Math.Abs(n - target)).FirstOrDefault(-1);
             else if (footers[final].Count > 0 && last[final]?.Record == section.Record) source = final;
@@ -572,14 +609,11 @@ internal sealed partial class PrintPageFooterRecords
             var items = Items(pages[target]);
             // The engine kept the footer's room free on every page of the table, not below a report header.
             if (items.Any(i => Top(i) < top + current.Height - .01f && Bottom(i) > top + .01f)) continue;
+            last[target] ??= section;
             foreach (var (id, item) in footers[source])
             {
                 // The position survives even when the source page had no picture.
-                if (current.Pictures.Contains(id))
-                {
-                    if (item is PageText) { footers[target].Add((id, item)); continue; }
-                    if (pictures != null) continue;
-                }
+                if (pictures != null && current.Pictures.Contains(id) && item is PageImage) continue;
                 var copy = (PageItem)item.Clone();
                 footers[target].Add((id, copy));
                 copy.Page = pages[target];
@@ -598,32 +632,42 @@ internal sealed partial class PrintPageFooterRecords
             }
         }
 
-        // Above a row that didn't fit, the engine put that next row's picture in the
-        // footer. Use the same last detail as the text. The final page already has it.
+        // Use the last printed section, even when the next row overflowed or the last
+        // rows were suppressed. Replace the slot in place so overlaid text stays on top.
         if (current.Pictures.Count > 0)
-            for (int n = 0; n < final; n++)
+            for (int n = 0; n < pages.Count; n++)
             {
-                if (last[n] is not { Pictures: { } pictures } section) continue;
                 var items = Items(pages[n]);
                 foreach (var (id, item) in footers[n])
                 {
                     if (!current.Pictures.Contains(id)) continue;
-                    if (item is PageImage) { items.Remove(item); continue; }
-                    if (!pictures.TryGetValue(id, out var image)) continue;
+                    if (item is PageImage)
+                    {
+                        if (last[n]?.Pictures != null) items.Remove(item);
+                        continue;
+                    }
+                    int index = items.IndexOf(item);
+                    if (index < 0) continue;
+                    if (last[n] is not { Pictures: { } pictures } section || !pictures.TryGetValue(id, out var image))
+                    {
+                        items.RemoveAt(index);
+                        continue;
+                    }
                     var copy = (PageImage)image.Clone();
                     (copy.X, copy.Y, copy.W, copy.H, copy.ZIndex) = (item.X, item.Y, item.W, item.H, item.ZIndex);
                     copy.Page = pages[n];
                     Show(id, copy, section, n);
-                    items.Add(copy);
+                    items[index] = copy;
                 }
             }
 
         // A box hidden on the last page can still be the only template for an earlier page.
-        // Keep it only where the page's own record showed it.
+        // Without a record, use the result the engine evaluated in the footer.
         if (current.HideWhen.Count > 0)
             for (int n = 0; n < pages.Count; n++)
                 foreach (var (id, item) in footers[n])
-                    if (current.HideWhen.ContainsKey(id) && last[n]?.Texts.GetValueOrDefault(id)?.Visible != true)
+                    if (current.HideWhen.ContainsKey(id) &&
+                        !(last[n]?.Texts.GetValueOrDefault(id)?.Visible ?? visibleInFooter.Contains(item)))
                         Items(pages[n]).Remove(item);
 
         // Takes the marks off an item. True for an item that is only a mark. A band that breaks the page
@@ -641,7 +685,7 @@ internal sealed partial class PrintPageFooterRecords
                     case 'A':
                     case 'D':
                         Start(key, rest);
-                        // An empty set means the detail printed with null pictures.
+                        // An empty set means the section printed with null pictures.
                         if (kind == 'D') printed[key].Pictures = [];
                         return true;
                     case 'I':
@@ -654,7 +698,7 @@ internal sealed partial class PrintPageFooterRecords
                         return true;
                     case 'T':
                         footers[page].Add((Id(key), item));
-                        return true;
+                        break;
                     case 'R':
                         end = key.IndexOf('_');
                         if (item is PageText text && printed.TryGetValue(key[(end + 1)..], out var own))
@@ -675,6 +719,9 @@ internal sealed partial class PrintPageFooterRecords
                         break;
                     case 'F':
                         (Id(key) < current.PageBand ? footers : bands)[page].Add((Id(key), item));
+                        break;
+                    case 'V':
+                        visibleInFooter.Add(item);
                         break;
                     case 'E':
                         ended.Add(page);
@@ -706,8 +753,9 @@ internal sealed partial class PrintPageFooterRecords
             if (parts.Link) (item.HyperLink, item.BookmarkLink) = (shown.Hyperlink!, shown.BookmarkLink!);
             if (parts.Style) item.SI = shown.Style;
             if (item is not PageText text) return;
-            if (!parts.Text || parts.TextOnPage && !here) return;
-            text.Text = shown.Text;
+            if (parts.MaskedCounter && numbers[page].TryGetValue(id, out var number)) text.Text = number.Text;
+            else if (parts.Text && (!parts.TextOnPage || here)) text.Text = shown.Text;
+            else return;
             if (text is PageTextHtml html) html.Reset();
         }
     }

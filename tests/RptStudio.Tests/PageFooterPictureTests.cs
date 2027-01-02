@@ -34,6 +34,34 @@ public sealed class PageFooterPictureTests
         Assert.Equal([new Foot("1-4", Text(field, 4), "Row04"), new Foot("5-9", Text(field, 9), "Row09")],
             await Feet(Break(Report(field), property, row), Rows()));
 
+    // A picture may be the background of a text label. Finding the letters in the
+    // PDF is not enough if the image was painted on top of them.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ThePictureStaysBehindTheLabel(bool forced)
+    {
+        byte[] report = Report(true);
+        report = ReportDocument.Open(report).InsertControl(new("", Section(report, Band), "Text", "Over", new(PictureLeft + 20, 70, 620, 300), "INK"));
+        if (forced) report = Break(report, "NewPageAfter", 4);
+        var printed = await PrintedReport.RenderAsync(report, Rows(count: forced ? 9 : 54));
+        using var pdf = PdfDocument.Open(printed.Pdf);
+        Assert.True(pdf.NumberOfPages >= 2);
+        foreach (var page in pdf.GetPages())
+        {
+            var word = Assert.Single(page.GetWords(), w => w.Text == "INK").BoundingBox;
+            Assert.Contains(page.GetImages(), i => i.BoundingBox.Left <= word.Left && i.BoundingBox.Right >= word.Right &&
+                i.BoundingBox.Bottom <= word.Bottom && i.BoundingBox.Top >= word.Top);
+            using var drawn = SKBitmap.Decode(PrintedReport.ReadPage(printed.Pdf, page.Number).Image);
+            double scale = drawn.Width / page.Width;
+            int ink = 0;
+            for (int y = (int)((page.Height - word.Top) * scale); y < (page.Height - word.Bottom) * scale; y++)
+                for (int x = (int)(word.Left * scale); x < word.Right * scale; x++)
+                    if (drawn.GetPixel(x, y) is { Red: < 80, Green: < 80, Blue: < 80 }) ink++;
+            Assert.True(ink > 4, $"The label is covered on page {page.Number}.");
+        }
+    }
+
     // The text still prints for a record without a picture, and no other record lends it one.
     [Theory]
     [InlineData(4, NoPicture, "Row09")]
@@ -52,6 +80,41 @@ public sealed class PageFooterPictureTests
         report = ReportDocument.Open(report).SetObjectFormat(new(new FormatTarget("", Section: Section(report, "Details")), edits));
         Assert.Equal([new Foot("1-3", Text(true, 3), "Row03"), new Foot("4-6", Text(true, 6), NoPicture),
             new Foot("7-9", Text(true, 9), "Row09")], await Feet(report, Rows(6)));
+    }
+
+    [Theory]
+    [InlineData(null, "Row01")]
+    [InlineData(1, NoPicture)]
+    public async Task AReportHeaderOnAPageOfItsOwnTakesTheFirstPicture(int? without, string picture)
+    {
+        byte[] report = Report(true);
+        int band = Section(report, "Report header");
+        report = ReportDocument.Open(report).InsertControl(new("", band, "Text", "Cover", new(0, 0, 3000, 200), "Cover"));
+        report = ReportDocument.Open(report).SetObjectFormat(new(new FormatTarget("", Section: band),
+            [new PropertyEdit("NewPageAfter", "true")]));
+        Assert.Equal([new Foot("", Text(true, 1), picture), new Foot("1-9", Text(true, 9), "Row09")],
+            await Feet(report, Rows(without)));
+    }
+
+    // The catalog's innermost group is on the class name. Rows 1 to 4 are in one class and 5 to 9 in the next.
+    [Theory]
+    [InlineData("Group footer 2", "NewPageAfter", "Not OnLastRecord", false)]
+    [InlineData("Group footer 2", "NewPageAfter", "Not OnLastRecord", true)]
+    [InlineData("Group header 2", "NewPageBefore", "Not OnFirstRecord", false)]
+    [InlineData("Group header 2", "NewPageBefore", "Not OnFirstRecord", true)]
+    // A missing picture on either side of the break stays missing, and no other record lends it one.
+    [InlineData("Group footer 2", "NewPageAfter", "Not OnLastRecord", true, 4)]
+    [InlineData("Group header 2", "NewPageBefore", "Not OnFirstRecord", true, 5)]
+    public async Task EachGroupPageShowsTheTextAndPictureOfItsLastRecord(string section, string property, string formula, bool field, int? without = null)
+    {
+        byte[] report = Report(field);
+        Assert.Equal("cat_class.name", ReportDocument.Open(report).Layout.Groups[2].Field);
+        // A group area with several sections adds a letter to their names.
+        int band = ReportDocument.Open(report).Layout.Sections.ToList().FindIndex(s => s.Name.StartsWith(section, StringComparison.Ordinal));
+        report = ReportDocument.Open(report).SetObjectFormat(new(new FormatTarget("", Section: band),
+            [new PropertyEdit(property, Formula: formula, Syntax: "Crystal")]));
+        Assert.Equal([new Foot("1-4", Text(field, 4), without == 4 ? NoPicture : "Row04"), new Foot("5-9", Text(field, 9), "Row09")],
+            await Feet(report, Rows(without, firstClass: 4)));
     }
 
     [Theory]
@@ -79,6 +142,72 @@ public sealed class PageFooterPictureTests
         Assert.Equal(pages[0] with { Picture = NoPicture }, missing[0]);
         var following = await Feet(report, Rows(boundary + 1, count));
         Assert.Equal(pages[0], following[0]);
+    }
+
+    // Records 7 to 9 print no section at all, so the last page ends with record 6. Its picture and its text both
+    // have to show that record. This is RptStudio's rule for the last section, without a Crystal print to compare with.
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task HiddenRecordsAtTheEndLeaveTheFooterOnTheLastPrintedRecord(bool breaks, bool field)
+    {
+        byte[] report = HideDetails(Report(field), 7, 8, 9);
+        Foot[] expected = [new("1-6", Text(field, 6), "Row06")];
+        if (breaks)
+        {
+            report = Break(report, "NewPageAfter", 3);
+            expected = [new("1-3", Text(field, 3), "Row03"), new("4-6", Text(field, 6), "Row06")];
+        }
+        Assert.Equal(expected, await Feet(report, Rows()));
+    }
+
+    [Theory]
+    // The last printed record has no picture, and the hidden ones do not lend it theirs.
+    [InlineData(6, false, NoPicture)]
+    [InlineData(6, true, NoPicture)]
+    // A hidden record without a picture does not take away that of the last printed record.
+    [InlineData(9, false, "Row06")]
+    [InlineData(9, true, "Row06")]
+    public async Task AMissingPictureCountsOnlyForTheLastPrintedRecord(int without, bool breaks, string last)
+    {
+        byte[] report = HideDetails(Report(field: true), 7, 8, 9);
+        Foot[] expected = [new("1-6", Text(true, 6), last)];
+        if (breaks)
+        {
+            report = Break(report, "NewPageAfter", 3);
+            expected = [new("1-3", Text(true, 3), "Row03"), new("4-6", Text(true, 6), last)];
+        }
+        Assert.Equal(expected, await Feet(report, Rows(without)));
+    }
+
+    // The control: the same report with record 9 printed, after hidden records or after none.
+    [Theory]
+    [InlineData(false, null, "Row09")]
+    [InlineData(true, null, "Row09")]
+    [InlineData(true, 8, "Row09")]
+    [InlineData(true, 9, NoPicture)]
+    public async Task APrintedLastRecordKeepsTheFooterWithTheSameSectionsSuppressed(bool hidden, int? without, string last) =>
+        Assert.Equal([new Foot("1-9", Text(true, 9), last)],
+            await Feet(HideDetails(Report(field: true), hidden ? [7, 8] : []), Rows(without)));
+
+    // Hides the details of these records. The group and report footers go in every case, because they
+    // would print the last record of the report below the details.
+    private static byte[] HideDetails(byte[] report, params int[] records)
+    {
+        static bool Closes(LayoutSection section) => section.Name == "Report footer" || section.Name.StartsWith("Group footer", StringComparison.Ordinal);
+        int count = ReportDocument.Open(report).Layout.Sections.Count;
+        for (int i = 0; i < count; i++)
+            if (Closes(ReportDocument.Open(report).Layout.Sections[i]))
+                report = ReportDocument.Open(report).SetObjectFormat(new(new FormatTarget("", Section: i), [new PropertyEdit("SectionSuppress", "true")]));
+        var closing = ReportDocument.Open(report).Layout.Sections.Where(Closes).ToArray();
+        Assert.NotEmpty(closing);
+        Assert.All(closing, section => Assert.True(section.Suppressed, section.Name));
+        if (records.Length == 0) return report;
+        string formula = string.Join(" Or ", records.Select(row => $"{{product.name}} = \"{Names[row - 1]}\""));
+        return ReportDocument.Open(report).SetObjectFormat(new(new FormatTarget("", Section: Section(report, "Details")),
+            [new PropertyEdit("SectionSuppress", Formula: formula, Syntax: "Crystal")]));
     }
 
     // The records in the body of a page, the text in its footer, and the record that the picture there belongs to.
@@ -158,18 +287,18 @@ public sealed class PageFooterPictureTests
     private static int Section(byte[] report, string name) =>
         ReportDocument.Open(report).Layout.Sections.ToList().FindIndex(s => s.Name == name);
 
-    // Invented products in one category, in the tables that the catalog joins.
-    private static JsonElement Rows(int? without = null, int count = 9) => JsonSerializer.SerializeToElement(new
+    // Invented products in the tables that the catalog joins. The rows after firstClass are in a second class.
+    private static JsonElement Rows(int? without = null, int count = 9, int? firstClass = null) => JsonSerializer.SerializeToElement(new
     {
         tables = new
         {
             product = Enumerable.Range(1, count).Select(i => new
             {
-                product_id = i, name = Names[i - 1], sku = $"SKU-{i}", supplier_id = 10, category_id = 40, uom_id = 7, is_active = "1", is_hazardous = "0",
+                product_id = i, name = Names[i - 1], sku = $"SKU-{i}", supplier_id = 10, category_id = i > firstClass ? 41 : 40, uom_id = 7, is_active = "1", is_hazardous = "0",
                 currency_code = "USD", unit_price = i * 10, weight_kg = (int?)null, image = i == without ? null : Image(i)
             }),
             supplier = new[] { new { supplier_id = 10, name = "Invented Supply" } },
-            cat_class = new[] { new { category_id = 40, parent_id = 30, name = "Class" } },
+            cat_class = Enumerable.Range(0, firstClass == null ? 1 : 2).Select(i => new { category_id = 40 + i, parent_id = 30, name = i == 0 ? "Class" : "Class two" }),
             cat_group = new[] { new { category_id = 30, parent_id = 25, name = "Group" } },
             cat_division = new[] { new { category_id = 25, name = "Division" } },
             uom = new[] { new { uom_id = 7, code = "EA", name = "Each" } }
