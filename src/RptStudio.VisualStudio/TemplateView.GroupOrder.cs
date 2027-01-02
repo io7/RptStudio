@@ -300,6 +300,9 @@ internal sealed partial class TemplateView
             note.Text = remove ? "The ranking no longer limits which groups print."
                 : stored == null ? "Sum of " + group.RankField + " ranks the groups. All other groups will be left out."
                 : "The summary that ranks the groups and the choice for the other groups stay as they are.";
+            // Focus starts on the count, past the note. A screen reader gets its text from either input.
+            AutomationProperties.SetHelpText(direction, note.Text);
+            AutomationProperties.SetHelpText(count, note.Text);
         }
         ShowChoice();
         direction.SelectionChanged += (_, _) => { status(""); ShowChoice(); };

@@ -10,10 +10,11 @@ function Select-GroupChoice([string]$id, [string]$name) {
     if ($drop.Current.ExpandCollapseState -eq [Windows.Automation.ExpandCollapseState]::Expanded) { $drop.Collapse() }
 }
 
-# The group names, customers and subtotals of a printed page in print order.
+# The group names, customers and subtotals of a printed page in print order. Every amount on a line of
+# its own counts, so that a wrong or extra total shows up in the result.
 function Get-CustomerRows([string]$page) {
     @($page -split '\r?\n' | ForEach-Object { $_.Trim() } |
-        Where-Object { $_ -cmatch '^(Key|Strategic|50\.00|75\.00)$|^(Alpha|Birch|Cedar)\s' } |
+        Where-Object { $_ -cmatch '^(Key|Strategic|-?\d+\.\d\d)$|^(Alpha|Birch|Cedar)\s' } |
         ForEach-Object { ($_ -split '\s+')[0] }) -join ','
 }
 
@@ -37,11 +38,19 @@ function Test-GroupRanking([string]$file, [string]$dataFile) {
         $item.SetFocus()
         Invoke-EditorButton $id
         Wait-For { (Get-EditorValue ($id + 'Count')) -ceq $count } "ranking dialog with the count $count" | Out-Null
+        # The dialog focuses the count after its first render. An earlier choice would lose its open list.
+        Wait-OutlineFocus 'keyboard focus on the number of groups' ($id + 'Count')
     }
     function Close-Ranking([string]$button) {
         Invoke-EditorButton ($id + 'Dialog' + $button)
         # The shell refuses Undo and Save while the modal dialog is open.
-        Wait-For { !(Find-RankingControl 'DialogOK') } "ranking dialog closed by $button" | Out-Null
+        Wait-For {
+            if (!(Find-RankingControl 'DialogOK')) { return $true }
+            $status = Find-RankingControl 'DialogStatus'
+            if ($status) { throw "The dialog is still open with the message '$($status.Current.Name)'." }
+        } "ranking dialog closed by $button" | Out-Null
+        # A plain group and a ranked one both keep the button that opened the dialog.
+        Wait-OutlineFocus "keyboard focus back on the ranking button after $button" $id
     }
     function Wait-Ranked([string]$ranking, [bool]$saved) {
         Wait-For {
@@ -64,8 +73,10 @@ function Test-GroupRanking([string]$file, [string]$dataFile) {
             if ($printed -cne $expected) { throw "The preview has '$printed'." }
             return $true
         } "the printed groups $expected" | Out-Null
+        # A group that the ranking leaves out must not continue on another page.
+        $position = (Editor-Control 'RptStudioPrintPosition').Current.Name
         $message = (Editor-Control 'RptStudioPrintMessage').Current.Name
-        if ($message) { throw "The ranked groups printed with the message '$message'." }
+        if ($position -cne 'Page 1 of 1' -or $message) { throw "The groups printed '$position' with the message '$message'." }
         Invoke-EditorButton 'RptStudioPrintClose'
     }
 
@@ -74,15 +85,13 @@ function Test-GroupRanking([string]$file, [string]$dataFile) {
     Wait-Unranked $true
     Wait-For { (Editor-Control $id).Current.Name -clike 'Rank groups*' } 'button that creates a ranking' | Out-Null
     Open-Ranking '5'
-    # Search only the dialog. The designer can show the same summary name.
-    $walker = [Windows.Automation.TreeWalker]::ControlViewWalker
-    $dialog = Editor-Control ($id + 'Count')
-    while ($dialog -and $dialog.Current.ControlType -ne [Windows.Automation.ControlType]::Window) { $dialog = $walker.GetParent($dialog) }
-    if (!$dialog) { throw 'The ranking dialog has no window.' }
-    $texts = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::ControlTypeProperty), ([Windows.Automation.ControlType]::Text)
-    Wait-For {
-        $dialog.FindAll([Windows.Automation.TreeScope]::Descendants, $texts) | Where-Object { $_.Current.Name.Contains('Sum of customer.credit_limit') }
-    } 'summary that ranks the groups' | Out-Null
+    # The note names the sum and warns about the other groups. Both inputs give it to a screen reader.
+    $note = (Editor-Control ($id + 'Note')).Current.Name
+    if ($note -cnotlike 'Sum of customer.credit_limit ranks the groups.*left out.') { throw "The ranking dialog explains '$note'." }
+    foreach ($suffix in 'Direction', 'Count') {
+        $help = (Editor-Control ($id + $suffix)).Current.HelpText
+        if ($help -cne $note) { throw "The ranking input $suffix has the help text '$help'." }
+    }
     Close-Ranking 'Cancel'
     Wait-Unranked $true
 
@@ -106,6 +115,10 @@ function Test-GroupRanking([string]$file, [string]$dataFile) {
 
     Open-Ranking '5'
     Select-GroupChoice ($id + 'Direction') 'Bottom N'
+    # A refused count keeps the dialog open for a correction.
+    Set-EditorValue ($id + 'Count') '0'
+    Invoke-EditorButton ($id + 'DialogOK')
+    Wait-For { (Editor-Control ($id + 'DialogStatus')).Current.Name -ceq 'Enter a whole number from 1 to 32767.' } 'refused count of 0' | Out-Null
     Set-EditorValue ($id + 'Count') '1'
     Close-Ranking 'OK'
     Wait-Ranked 'Bottom 1' $false
@@ -117,6 +130,8 @@ function Test-GroupRanking([string]$file, [string]$dataFile) {
     Assert-PrintedGroups 'Key,Birch,50.00'
 
     Open-Ranking '1'
+    # Removal must ignore an unfinished edit to the count.
+    Set-EditorValue ($id + 'Count') ''
     Select-GroupChoice ($id + 'Direction') 'Remove ranking'
     Wait-For {
         $count = Find-RankingControl 'Count'
