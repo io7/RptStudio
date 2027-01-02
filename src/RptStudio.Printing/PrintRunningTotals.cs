@@ -544,8 +544,8 @@ internal sealed partial class PrintRunningTotals
     }
 
     // Previous and Next read the neighboring printed records, formulas included. A formula's value keeps its type, as in
-    // the formats (PrintOrderedFormats): a date as a text compares with no date. Where the formula fails on the neighbor,
-    // the input stays away, so a condition that reads it there fails too and the total warns.
+    // the formats (PrintOrderedFormats): a date as a text compares with no date. Where the formula fails on the neighbor or
+    // takes too much work, the input stays away, so only a condition that reads it there fails too and the total warns.
     private void BindNeighbors(List<Neighbor> neighbors, Dictionary<string, object?>[] inputs, PrintClock clock)
     {
         var computedFormulas = new Dictionary<string, FormulaEngine.Answer[]>(StringComparer.OrdinalIgnoreCase);
@@ -557,18 +557,34 @@ internal sealed partial class PrintRunningTotals
                 computedFormulas[name] = answers = Evaluate([new(name, formula)], inputs, clock).Select(row => row[name]).ToArray();
             int step = field.Operation.StartsWith("Previous", StringComparison.Ordinal) ? -1 : 1;
             bool nullCheck = field.Operation.EndsWith("IsNull", StringComparison.Ordinal);
+            object? converted = ConvertedNull(name);
             for (int i = 0; i < inputs.Length; ++i)
             {
                 int other = i + step;
+                // No record stands before the first one or after the last one. That null has no default value.
                 object? value = null;
                 if (other >= 0 && other < inputs.Length)
                 {
                     if (answers?[other].Error != null) continue;
-                    value = answers == null ? inputs[other].GetValueOrDefault(name) : PrintOrderedFormats.Typed(answers[other], kind);
+                    value = answers != null ? PrintOrderedFormats.Typed(answers[other], kind)
+                        : inputs[other].GetValueOrDefault(name) is var own && IsNull(own) ? converted : own;
                 }
-                inputs[i][input] = nullCheck ? value is null or JsonElement { ValueKind: JsonValueKind.Null } : value;
+                inputs[i][input] = nullCheck ? IsNull(value) : value;
             }
         }
+
+        // The formula engine gives a null its default value where a formula names the field, but not where it reads a
+        // neighbor. Ask it for that value, so that a field has the same one on its own record and beside another.
+        object? ConvertedNull(string name)
+        {
+            if (!report.ConvertDatabaseNulls || name[0] is '@' or '#' or '?' ||
+                Array.Find(inputs, input => IsNull(input.GetValueOrDefault(name))) is not { } row) return null;
+            var reference = Reference(name);
+            return Evaluate([new(name, reference)], [row], clock)[0][name] is { Error: null } answer
+                ? PrintOrderedFormats.Typed(answer, FormulaEngine.CheckFormulas([reference], layout.Inputs?.Types, layout.Functions)[0].ResultKind) : null;
+        }
+
+        static bool IsNull(object? value) => value is null or JsonElement { ValueKind: JsonValueKind.Null };
     }
 
     private Dictionary<string, FormulaEngine.Answer>[] Evaluate(List<FormulaEngine.Rule> rules, Dictionary<string, object?>[] inputs, PrintClock clock)
@@ -596,13 +612,33 @@ internal sealed partial class PrintRunningTotals
         if (current.Count > 0) batches.Add([.. current]);
         foreach (var batch in batches)
         {
-            var rows = batch.Select(pos => serialized[pos]).ToArray();
-            var positions = batch.Select(pos => new FormulaEngine.PrintPosition(pos + 1, inputs.Length)).ToArray();
-            var answers = FormulaEngine.EvaluateRows(rows, layout.Formulas, rules, clock, false, declared, layout.Functions,
-                groupSelection: true, recordPositions: positions, selections: layout.Selections, inputs: layout.Inputs);
+            var answers = Submit(rules, batch);
             for (int i = 0; i < batch.Length; ++i) result[batch[i]] = answers[i];
         }
         return result;
+
+        // The formula engine takes a limited amount of work at a time. Records that reach the limit together are evaluated
+        // in smaller parts. On one record the formulas are evaluated one by one, and only one that reaches it alone fails.
+        Dictionary<string, FormulaEngine.Answer>[] Submit(List<FormulaEngine.Rule> asked, int[] batch)
+        {
+            try
+            {
+                var rows = batch.Select(pos => serialized[pos]).ToArray();
+                var positions = batch.Select(pos => new FormulaEngine.PrintPosition(pos + 1, inputs.Length)).ToArray();
+                return FormulaEngine.EvaluateRows(rows, layout.Formulas, asked, clock, false, declared, layout.Functions,
+                    groupSelection: true, recordPositions: positions, selections: layout.Selections, inputs: layout.Inputs);
+            }
+            catch (Exception error) when (FormulaEngine.ReachedLimit(error))
+            {
+                if (batch.Length > 1)
+                {
+                    int half = batch.Length / 2;
+                    return [.. Submit(asked, batch[..half]), .. Submit(asked, batch[half..])];
+                }
+                return [asked.Count > 1 ? asked.ToDictionary(rule => rule.Id, rule => Submit([rule], batch)[0][rule.Id])
+                    : asked.ToDictionary(rule => rule.Id, _ => new FormulaEngine.Answer(default, error.Message))];
+            }
+        }
     }
 
     // The total's value after each printed record. Unread when a record that the total adds has

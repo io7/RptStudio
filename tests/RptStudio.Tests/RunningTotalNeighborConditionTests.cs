@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using RptStudio.Core;
 using Xunit;
@@ -25,9 +26,12 @@ public sealed class RunningTotalNeighborConditionTests
     private static ReportDocument Total(ReportDocument doc, string function, RunningTotalWhen? reset = null, RunningTotalWhen? evaluate = null) =>
         Place(Open(doc.InsertRunningTotal(new("", "Total", "shift.amount", function, Evaluate: evaluate, Reset: reset))), "Details", "TotalField", "#Total", "Running total", 0);
 
-    private static async Task<(string Values, IReadOnlyList<string> Warnings)> Print(ReportDocument doc, int[] slots, int[] amounts, bool child = false)
+    private static Task<(string Values, IReadOnlyList<string> Warnings)> Print(ReportDocument doc, int[] slots, int[] amounts, bool child = false) =>
+        PrintSlots(doc, slots.Select(slot => (int?)slot), amounts, child);
+
+    private static async Task<(string Values, IReadOnlyList<string> Warnings)> PrintSlots(ReportDocument doc, IEnumerable<int?> slots, int[] amounts, bool child)
     {
-        var rows = slots.Zip(amounts, (slot, amount) => new Dictionary<string, object> { ["shift.slot"] = slot, ["shift.amount"] = amount }).ToArray();
+        var rows = slots.Zip(amounts, (slot, amount) => new Dictionary<string, object?> { ["shift.slot"] = slot, ["shift.amount"] = amount }).ToArray();
         if (child)
         {
             var main = Open(ReportDocument.CreateFromTable("main", [new("id", TableColumnType.Number)]));
@@ -82,6 +86,47 @@ public sealed class RunningTotalNeighborConditionTests
         var (values, warnings) = await Print(doc, Slots, Powers);
         Assert.Empty(warnings);
         Assert.Equal("1 1 2 2 3", values);
+    }
+
+    // The slots are 1, 1, none and 2. A report that converts database nulls reads the third as 0, on its own record and beside another.
+    // The first record still has none before it, and the last one none after it. A reset is not asked on the first record.
+    [Theory]
+    [InlineData("{shift.slot} <> Previous({shift.slot})", true, "1.00 3.00 7.00 15.00", "1.00 3.00 4.00 8.00")]
+    [InlineData("PreviousIsNull({shift.slot})", false, "1.00 1.00 1.00 9.00", "1.00 1.00 1.00 1.00")]
+    [InlineData("{shift.amount} = 1 Or NextIsNull({shift.slot})", false, "1.00 3.00 3.00 11.00", "1.00 1.00 1.00 9.00")]
+    // The formula field reads the slot before. It is 0 on the last record only with the conversion, which the third record then adds.
+    [InlineData("{shift.amount} = 1 Or Next({@Back}) = 0", false, "1.00 1.00 1.00 1.00", "1.00 1.00 5.00 5.00")]
+    public async Task ANullOnTheRecordBesideFollowsTheReportsConversion(string condition, bool reset, string stored, string converted)
+    {
+        var when = new RunningTotalWhen { Formula = condition, Syntax = "Crystal" };
+        var doc = Total(Report(("Back", "Number", "If PreviousIsNull({shift.slot}) Then 9 Else Previous({shift.slot})")), "Sum",
+            reset: reset ? when : null, evaluate: reset ? null : when);
+        foreach (var (report, expected) in new[] { (doc, stored), (Open(GroupOrderPrintTests.ConvertNulls(doc.SaveDesign(new()))), converted) })
+            foreach (bool child in new[] { false, true })
+            {
+                var (values, warnings) = await PrintSlots(report, [1, 1, null, 2], [1, 2, 4, 8], child);
+                Assert.Empty(warnings);
+                Assert.Equal(expected, values);
+            }
+    }
+
+    // The formula engine has a limit for one request. The loop stays under it on one record, and sixty records reach it together.
+    [Theory]
+    [InlineData("{@Slow} <> Previous({@Slow})", 30)]
+    // No record takes the branch that reads the formula.
+    [InlineData("If {shift.amount} = 9 Then Previous({@Slow}) = 1 Else False", 60)]
+    public async Task ManyRecordsWithAHeavyNeighborAreEvaluatedInParts(string condition, int run)
+    {
+        var doc = Total(Report(("Slow", "Number", "Local NumberVar i := 0; While i < 5000 Do i := i + 1; {shift.slot}")), "Sum",
+            reset: new() { Formula = condition, Syntax = "Crystal" });
+        int[] slots = [.. Enumerable.Range(0, 60).Select(i => i < 30 ? 1 : 2)];
+        var requested = slots.Select(slot => JsonSerializer.SerializeToElement(new Dictionary<string, object> { ["shift.slot"] = slot })).ToArray();
+        var limit = Assert.ThrowsAny<Exception>(() => FormulaEngine.EvaluateRows(requested, doc.Layout.Formulas, [new("slow", new("{@Slow}"))], PrintClock.Read(), false));
+        Assert.True(FormulaEngine.ReachedLimit(limit));
+
+        var (values, warnings) = await Print(doc, slots, [.. slots.Select(_ => 1)]);
+        Assert.Empty(warnings);
+        Assert.Equal(string.Join(" ", slots.Select((_, i) => (i % run + 1).ToString("0.00", CultureInfo.InvariantCulture))), values);
     }
 
     // Subscripts start at one. Only the following record reads the invalid zeroth character.
