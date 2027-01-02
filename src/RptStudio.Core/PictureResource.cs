@@ -126,7 +126,7 @@ public sealed record PictureResource(string? DataUrl, bool IsOle)
                 bytes = NativeOleObject.Presentation(storage, maxSize, ref read, out string? other);
                 if (bytes == null) return new(null, isOle) { Ole = ole, Problem = problem ?? other ?? NoPicture, BudgetLength = read,
                     IsPictureAlone = alone && type == StaticMetafile };
-                mime = "image/bmp";
+                mime = bytes is [0x89, ..] ? "image/png" : "image/bmp";
             }
 
             var size = isOle || presentation ? null : BitmapSize(bytes!);

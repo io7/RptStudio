@@ -1,7 +1,9 @@
 using System.Buffers.Binary;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text;
 using OpenMcdf;
+using SkiaSharp;
 
 namespace RptStudio.Core;
 
@@ -77,7 +79,8 @@ internal sealed record NativeOleObject(bool Linked, string? Type, string? Source
     }
 
     /// <summary>
-    /// The first stored presentation that the editors and the PDF can draw, as a complete BMP file. An object can store
+    /// The first stored presentation that the editors and the PDF can draw, as a complete BMP file, or as a PNG file when
+    /// it is composed of several bitmaps. An object can store
     /// its content, an icon and a thumbnail. The first one says which of them it shows, so another kind never stands in.
     /// </summary>
     internal static byte[]? Presentation(Storage storage, int maxSize, ref int read, out string? problem)
@@ -118,8 +121,13 @@ internal sealed record NativeOleObject(bool Linked, string? Type, string? Source
         const int metafile = 3, dib = 8, enhancedMetafile = 14; // Clipboard formats
         if (format == metafile)
         {
-            picture = OnlyBitmap(picture);
-            if (picture.IsEmpty) return (null, PictureResource.Metafile);
+            var placed = Bitmaps(picture, out int width, out int height);
+            // Windows can still print a metafile that is refused here, so the problem stays the same whatever the reason.
+            if (placed.Count > 1) return Compose(picture, placed, width, height) is { } composed ? (composed, null) : (null, PictureResource.Metafile);
+            // A single picture has to fill the whole window.
+            if (placed.Count == 0 || placed[0] is var only && (only.X, only.Y, only.Width, only.Height) != (0, 0, width, height))
+                return (null, PictureResource.Metafile);
+            picture = picture.Slice(placed[0].Start, placed[0].Length);
         }
         else if (format != dib) return (null, format == enhancedMetafile ? PictureResource.Metafile : PictureResource.UnknownFormat);
         if (Bitmap(picture) is not { } bitmap) return (null, PictureResource.Damaged);
@@ -127,14 +135,19 @@ internal sealed record NativeOleObject(bool Linked, string? Type, string? Source
         return wrong == null ? (bitmap, null) : (null, wrong);
     }
 
-    // An object made from a picture stores a metafile that only draws that picture, with the record META_DIBSTRETCHBLT
-    // or META_STRETCHDIB of [MS-WMF]. Empty when the metafile draws anything else, or a part of the picture.
-    private static ReadOnlySpan<byte> OnlyBitmap(ReadOnlySpan<byte> metafile)
+    // A bitmap in a metafile: where its bytes are, its place from the top left corner of the window, and its size in pixels.
+    private readonly record struct PlacedBitmap(int Start, int Length, int X, int Y, int Width, int Height, int Columns, int Rows);
+
+    // An object made from pictures stores a metafile that only draws them, with the records META_DIBSTRETCHBLT
+    // or META_STRETCHDIB of [MS-WMF]. Empty when the metafile draws anything else, a part of a picture, or outside its window.
+    private static List<PlacedBitmap> Bitmaps(ReadOnlySpan<byte> metafile, out int windowWidth, out int windowHeight)
     {
         var data = new Cursor(metafile);
         data.Take(18); // The header: type, sizes, version and object count
-        ReadOnlySpan<byte> found = [];
-        ReadOnlySpan<byte> origin = [0, 0, 0, 0], extent = [];
+        var found = new List<PlacedBitmap>();
+        int left = 0, top = 0, right = 0, down = 0; // The origin and the signed extent of the window
+        bool fitted = true;
+        windowWidth = windowHeight = 0;
         while (true)
         {
             long words = (uint)data.Int32();
@@ -145,23 +158,99 @@ internal sealed record NativeOleObject(bool Linked, string? Type, string? Source
             if (data.Failed) return [];
             switch (function)
             {
-                case 0x0103 when !found.IsEmpty || record.UInt16() == 8: break; // The mapping mode that fits the window to the object
+                // The mapping mode that fits the window to the object. Another one matters only to what is drawn after it.
+                case 0x0103:
+                    if (record.UInt16() != 8) fitted = false;
+                    if (!fitted && found.Count == 0) return [];
+                    break;
                 case 0x0107 or 0x0106 or 0x0104 or 0x0102 or 0x0201 or 0x0209: break; // Other modes and colors
-                case 0x020b when found.IsEmpty: origin = record.Take(4); break;
-                case 0x020c when found.IsEmpty: extent = record.Take(4); break;
-                case 0x0b41 or 0x0f43 when found.IsEmpty && extent.Length == 4 && extent[..2].ContainsAnyExcept((byte)0) && extent[2..].ContainsAnyExcept((byte)0):
+                case 0x020b when found.Count == 0: (top, left) = (record.Int16(), record.Int16()); break;
+                case 0x020c when found.Count == 0:
+                    (down, right) = (record.Int16(), record.Int16());
+                    (windowWidth, windowHeight) = (Math.Abs(right), Math.Abs(down));
+                    break;
+                case 0x0b41 or 0x0f43 when fitted && right != 0 && down != 0:
                     if (record.Int32() != 0x00cc0020 || function == 0x0f43 && record.UInt16() != 0) return []; // Copy the source, RGB colors
-                    int height = record.UInt16(), width = record.UInt16(), from = record.Int32();
-                    var size = record.Take(4);
-                    var place = record.Take(4);
-                    found = record.Rest;
-                    // The whole picture has to fill the whole window, the same way up.
-                    if (from != 0 || found.Length < 40 || !size.SequenceEqual(extent) || !place.SequenceEqual(origin) ||
-                        BinaryPrimitives.ReadInt32LittleEndian(found[4..]) != width ||
-                        Math.Abs((long)BinaryPrimitives.ReadInt32LittleEndian(found[8..])) != height) return [];
+                    int rows = record.UInt16(), columns = record.UInt16(), from = record.Int32();
+                    // An extent below zero turns an axis around. A picture that is the same way up has the same sign.
+                    int height = record.Int16() * Math.Sign(down), width = record.Int16() * Math.Sign(right);
+                    int y = (record.Int16() - top) * Math.Sign(down), x = (record.Int16() - left) * Math.Sign(right);
+                    var dib = record.Rest;
+                    if (from != 0 || dib.Length < 40 || width < 1 || height < 1 || x < 0 || y < 0 || x + width > windowWidth || y + height > windowHeight ||
+                        BinaryPrimitives.ReadInt32LittleEndian(dib[4..]) != columns ||
+                        Math.Abs((long)BinaryPrimitives.ReadInt32LittleEndian(dib[8..])) != rows) return [];
+                    found.Add(new(metafile.Length - data.Rest.Length - dib.Length, dib.Length, x, y, width, height, columns, rows));
                     break;
                 default: return [];
             }
+            if (record.Failed) return [];
+        }
+    }
+
+    // Opening a report draws these, so the limit is lower than for a picture that is only passed on.
+    // An A4 page at 300 dpi has 9 million pixels.
+    private const int MaxComposed = 16 * 1024 * 1024;
+
+    // Draws the bitmaps in their stored order, as a PNG file that is transparent where the metafile draws nothing. The result has
+    // the smallest grid on which each stored pixel covers a whole number of pixels, so that nothing is resampled or moved.
+    // Null when that grid is too large or a bitmap is damaged, compressed or translucent.
+    private static byte[]? Compose(ReadOnlySpan<byte> metafile, List<PlacedBitmap> placed, int windowWidth, int windowHeight)
+    {
+        // No stored bitmap has more than eight pixels in a byte. A few bytes cannot ask for a large picture here either.
+        long limit = Math.Min(MaxComposed, 8L * metafile.Length), width = 1, height = 1, drawn = 0;
+        foreach (var item in placed)
+        {
+            if (item.Columns == 0 || item.Rows == 0) return null;
+            width = Grid(width, windowWidth, item.X, item.Width, item.Columns);
+            height = Grid(height, windowHeight, item.Y, item.Height, item.Rows);
+        }
+        if (width > limit || height > limit / width) return null;
+        foreach (var item in placed) drawn += width * item.Width / windowWidth * (height * item.Height / windowHeight);
+        if (drawn > limit) return null;
+
+        using var canvas = new SKBitmap();
+        if (!canvas.TryAllocPixels(new SKImageInfo((int)width, (int)height, SKColorType.Bgra8888, SKAlphaType.Premul))) return null;
+        canvas.Erase(SKColors.Transparent);
+        var target = MemoryMarshal.Cast<byte, uint>(canvas.GetPixelSpan());
+        foreach (var item in placed)
+        {
+            var dib = metafile.Slice(item.Start, item.Length);
+            if (BinaryPrimitives.ReadInt32LittleEndian(dib[16..]) is not (0 or 3) || Bitmap(dib) is not { } file) return null;
+            using var data = SKData.CreateCopy(file);
+            using var codec = SKCodec.Create(data);
+            if (codec == null || codec.Info.AlphaType != SKAlphaType.Opaque || codec.Info.Width != item.Columns || codec.Info.Height != item.Rows) return null;
+            using var pixels = new SKBitmap();
+            if (!pixels.TryAllocPixels(new SKImageInfo(item.Columns, item.Rows, SKColorType.Bgra8888, SKAlphaType.Opaque)) ||
+                codec.GetPixels(pixels.Info, pixels.GetPixels()) != SKCodecResult.Success) return null;
+            var source = MemoryMarshal.Cast<byte, uint>(pixels.GetPixelSpan());
+            int left = (int)(width * item.X / windowWidth), top = (int)(height * item.Y / windowHeight);
+            int across = (int)(width * item.Width / windowWidth) / item.Columns, down = (int)(height * item.Height / windowHeight) / item.Rows;
+            for (int y = 0; y < item.Rows * down; y++)
+            {
+                var from = source.Slice(y / down * item.Columns, item.Columns);
+                var to = target.Slice((top + y) * (int)width + left, item.Columns * across);
+                for (int x = 0; x < to.Length; x++) to[x] = from[x / across];
+            }
+        }
+        using var png = canvas.Encode(SKEncodedImageFormat.Png, 100);
+        // The pictures of a report share one budget. Composing must not use up what its other pictures need.
+        if (png == null || png.Size > metafile.Length / 4 * 5L) return null;
+        byte[] composed = png.ToArray();
+        return PictureResource.Check(composed) == null ? composed : null;
+    }
+
+    // The smallest multiple of a size in pixels that puts the start of a bitmap between two pixels and gives each of
+    // its own pixels a whole number of them. A size that is over the limit stays over it.
+    private static long Grid(long size, int window, int start, int length, int pixels)
+    {
+        long stored = (long)pixels * window;
+        return Common(Common(size, window / Divisor(window, start)), stored / Divisor(stored, length));
+
+        static long Common(long a, long b) => Math.Min(a / Divisor(a, b) * b, MaxComposed + 1);
+        static long Divisor(long a, long b)
+        {
+            while (b != 0) (a, b) = (b, a % b);
+            return a;
         }
     }
 
@@ -309,6 +398,7 @@ internal sealed record NativeOleObject(bool Linked, string? Type, string? Source
 
         internal int Int32() => Take(4) is { Length: 4 } bytes ? BinaryPrimitives.ReadInt32LittleEndian(bytes) : 0;
         internal int UInt16() => Take(2) is { Length: 2 } bytes ? BinaryPrimitives.ReadUInt16LittleEndian(bytes) : 0;
-        internal Guid Guid() => Take(16) is { Length: 16 } bytes ? new Guid(bytes) : default;
+        internal int Int16() => (short)UInt16();
+        internal Guid Guid() =>Take(16) is { Length: 16 } bytes ? new Guid(bytes) : default;
     }
 }
