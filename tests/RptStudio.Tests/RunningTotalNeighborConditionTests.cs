@@ -84,16 +84,16 @@ public sealed class RunningTotalNeighborConditionTests
         Assert.Equal("1 1 2 2 3", values);
     }
 
-    // The text has two letters, so the formula fails on a record with slot 3. Only the record after that one reads it.
+    // Subscripts start at one. Only the following record reads the invalid zeroth character.
     [Fact]
     public async Task AFormulaThatFailsOnTheRecordBeforeWarns()
     {
         var doc = Total(Report(("Letter", "String", "\"ab\"[{shift.slot}]")), "Sum", reset: new() { Formula = "Previous({@Letter}) = \"b\"", Syntax = "Crystal" });
-        var (values, warnings) = await Print(doc, [1, 2, 1, 1, 3], Powers);
+        var (values, warnings) = await Print(doc, [1, 2, 1, 1, 0], Powers);
         Assert.Empty(warnings);
         Assert.Equal("1.00 3.00 4.00 12.00 28.00", values);
 
-        (_, warnings) = await Print(doc, [1, 2, 1, 3, 1], Powers);
+        (_, warnings) = await Print(doc, [1, 2, 1, 0, 1], Powers);
         Assert.Equal(["#Total: print preview cannot compute this running total from a value it cannot read or a formula that fails."], warnings);
     }
 }
