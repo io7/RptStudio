@@ -48,7 +48,7 @@ internal static class PrintAuthoredChart
         });
     }
 
-    internal sealed record GroupOrder(DataTable Rows, int[] Indices);
+    internal sealed record GroupOrder(DataTable Rows, int[] Indices, SelectionProbe.GroupRow?[] Positions);
 
     // Group selection has already removed rows. Top N still leaves rows in the dataset
     // for report totals, so follow the detail table's filters and order, once for all charts.
@@ -56,14 +56,14 @@ internal static class PrintAuthoredChart
         ReportLayout? layout, IDictionary? parameters)
     {
         if (report.Groups.Count == 0 || !Authored(layout).Any(site => GroupLevel(report, site.Chart!) >= 0)) return null;
-        if (rows.Rows.Count == 0) return new(rows, []);
+        if (rows.Rows.Count == 0) return new(rows, [], []);
         // An unresolved ranking prints all the groups with a warning. Do not chart them as the chosen N.
         if (report.Groups.Any(g => g.TopN != null && !rows.Columns.Contains(RdlConverter.TopNRankField(g.Level)))) return null;
         try
         {
             var positions = await SelectionProbe.GroupRowsAsync(report, rdl, rows, parameters, [], includeSortsWithoutDetails: true);
             return new(rows, Enumerable.Range(0, positions.Length).Where(i => positions[i] != null)
-                .OrderBy(i => positions[i]!.RecordNumber).ToArray());
+                .OrderBy(i => positions[i]!.RecordNumber).ToArray(), positions);
         }
         catch (Exception e) when (e is NotSupportedException or InvalidDataException)
         {
@@ -127,10 +127,10 @@ internal static class PrintAuthoredChart
                     if (level < report.Groups.Count - 1 && PrintAllRecords.ReadsAll(plot) && groupOrder.Indices.Length > 0)
                     {
                         if (PrintAllRecords.GroupRecords(groupOrder.Rows, groupOrder.Indices, level) is { } members)
-                            (data, problem) = Read(report, set, members.Records, null, members.Indices, site.Chart!);
+                            (data, problem) = Read(report, set, members.Records, null, groupOrder, site.Chart!, members.Members);
                         else problem = "RptStudio cannot read this chart's records.";
                     }
-                    else (data, problem) = Read(report, set, groupOrder.Rows, null, groupOrder.Indices, site.Chart!);
+                    else (data, problem) = Read(report, set, groupOrder.Rows, null, groupOrder, site.Chart!);
                 }
                 else if (rows != null)
                     (data, problem) = Read(report, set, rows, selected, null, site.Chart!);
@@ -144,11 +144,12 @@ internal static class PrintAuthoredChart
     internal static string SeriesLabel(ChartValue value) =>
         ChartTypes.SummaryName(value.Operation) + " of " + NativeChart.Column(value.Field.Name);
 
-    private static (Data, string?) Read(ReportDefinition report, XElement set, DataTable rows, ISet<int>? selected, int[]? groupOrder, ChartDefinition definition)
+    private static (Data, string?) Read(ReportDefinition report, XElement set, DataTable rows, ISet<int>? selected,
+        GroupOrder? groupOrder, ChartDefinition definition, (int Index, int Visible)[]? members = null)
     {
         var spec = definition.Data!;
         // Without records the dataset has no columns to look in.
-        if (rows.Rows.Count == 0 || groupOrder is { Length: 0 } || selected is { Count: 0 }) return (Data.Empty, null);
+        if (rows.Rows.Count == 0 || groupOrder is { Indices.Length: 0 } || selected is { Count: 0 }) return (Data.Empty, null);
         DataColumn? Column(string field) => FieldColumn(report, set, rows, field);
         var columns = spec.Values.Select(v => Column(v.Field.Name)).ToArray();
         // Count counts the records with a value of any type. A column with no value at all is read
@@ -160,16 +161,15 @@ internal static class PrintAuthoredChart
 
         int level = groupOrder == null ? -1 : GroupLevel(report, definition);
         var gathered = level >= 0 && PrintTopN.Gathers(report.Groups[level]) ? report.Groups[level] : null;
-        var rank = gathered == null ? null : rows.Columns[RdlConverter.TopNRankField(gathered.Level)];
+        var rank = gathered == null ? null : groupOrder!.Rows.Columns[RdlConverter.TopNRankField(gathered.Level)];
         // The combined category can have the same caption as a real group.
         var others = new object();
 
         // One entry per category value, with the values of each series that are present.
-        var groups = new SortedDictionary<object, (string Label, List<decimal>[] Values, int[] Missing)>(Comparer<object>.Create(Compare));
-        // A category may recur across groups. Its first visible record fixes its position.
-        var categories = groupOrder == null ? null : new List<object>();
+        var groups = new SortedDictionary<object, (string Label, List<decimal>[] Values, int[] Missing, int Instance)>(Comparer<object>.Create(Compare));
+        var records = members ?? (groupOrder?.Indices ?? Enumerable.Range(0, rows.Rows.Count)).Select(i => (Index: i, Visible: i));
         int uncategorised = 0;
-        foreach (int i in groupOrder ?? Enumerable.Range(0, rows.Rows.Count))
+        foreach (var (i, visible) in records)
         {
             if (selected != null && !selected.Contains(i)) continue;
             var row = rows.Rows[i];
@@ -177,7 +177,7 @@ internal static class PrintAuthoredChart
             bool combine = false;
             if (gathered?.TopN is { } ranking)
             {
-                if (rank == null || row[rank] is not int position)
+                if (rank == null || groupOrder!.Rows.Rows[visible][rank] is not int position)
                     return (Data.Empty, "RptStudio cannot determine the group ranking for this chart.");
                 combine = position > ranking.Count;
             }
@@ -192,9 +192,9 @@ internal static class PrintAuthoredChart
             {
                 if (groups.Count == MostCategories)
                     return (Data.Empty, $"RptStudio prints a chart with up to {MostCategories} categories.");
-                group = (label, columns.Select(_ => new List<decimal>()).ToArray(), new int[columns.Length]);
+                int instance = groupOrder?.Positions[visible]!.Levels[level] ?? 0;
+                group = (label, columns.Select(_ => new List<decimal>()).ToArray(), new int[columns.Length], instance);
                 groups.Add(id, group);
-                categories?.Add(id);
             }
             for (int s = 0; s < columns.Length; s++)
             {
@@ -209,7 +209,9 @@ internal static class PrintAuthoredChart
                 catch (OverflowException) { return (Data.Empty, "A value is too large for RptStudio to chart."); }
             }
         }
-        var list = categories == null ? groups.Values.ToArray() : categories.Select(id => groups[id]).ToArray();
+        // An interval or a named group can hold several categories. Keep their key order
+        // within the first printed instance, independent of the order of its details.
+        var list = groups.Values.OrderBy(g => g.Instance).ToArray();
         Series[] series;
         try
         {

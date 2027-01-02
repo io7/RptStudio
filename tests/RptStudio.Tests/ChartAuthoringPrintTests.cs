@@ -167,6 +167,47 @@ public sealed class ChartAuthoringPrintTests
         return doc.InsertControl(Chart(doc, "Bar", values) with { Section = Section(doc, section) });
     }
 
+    [Fact, InvariantCulture]
+    public async Task DailyCategoriesFollowTheMonthThenTheDayWithinIt()
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "TemporalStamps.rpt")));
+        doc = ReportDocument.Open(doc.InsertGroup(new("", "customer.since_date", "Descending") { Interval = "Monthly" }));
+        var report = doc.InsertControl(Chart(doc, "Bar", "customer.customer_id") with
+            { Chart = new("Bar", "customer.since_date", [new("customer.customer_id")]) });
+        var rows = JsonSerializer.SerializeToElement(new
+        {
+            rows = new[] { ("2026-01-20", 10), ("2026-01-05", 20), ("2026-02-03", 50) }
+                .Select(r => new Dictionary<string, object>
+                { ["customer.customer_id"] = r.Item2, ["customer.since_date"] = r.Item1 + "T00:00:00" })
+        });
+        var page = await Print(ReportDocument.Open(report), rows);
+        Assert.Equal([(0, 50), (0, 20), (0, 10)], Bars(page, Read(page, 0, 50, 6), Planned));
+    }
+
+    [Fact, InvariantCulture]
+    public async Task NamedCategoriesFollowTheGroupThenTheValueWithinIt()
+    {
+        var order = GroupOrderPrintTests.Named("Separate", GroupOrderPrintTests.Group("Later", "OneOf", "Q3; Q4"));
+        var report = GroupOrderPrintTests.SetOrder(GroupedChart("Report header", false), "Specified", order);
+        var page = await Print(ReportDocument.Open(report), Table(("Q1", 50, 1), ("Q4", 40, 2), ("Q3", 30, 3)));
+        Assert.Equal([(0, 30), (0, 40), (0, 50)], Bars(page, Read(page, 0, 50, 6), Planned));
+        Assert.Contains("Q3 Q4 Q1", Text(page));
+    }
+
+    [Fact, InvariantCulture]
+    public async Task GatheredCategoriesIncludeHiddenInnerRecordsInTheOuterSubtotal()
+    {
+        var doc = ReportDocument.Open(Sales().InsertGroup(new("", "Sales.Quarter", "Ascending", "Sales.Planned")));
+        doc = ReportDocument.Open(doc.InsertGroup(new("", "Sales.Region", "Ascending", "Sales.Planned")));
+        var report = doc.InsertControl(Chart(doc, "Bar", "Sales.Planned"));
+        report = TopNPrintTests.Select(report, "Record selection", "{Sales.Planned} < 150");
+        report = TopNPrintTests.Select(report, "Group selection", "Sum({Sales.Planned}, {Sales.Region}) > 50");
+        report = TopNPrintTests.Rank(report, 1, others: "Rest", field: "Sales.Planned");
+        var page = await Print(ReportDocument.Open(report), Rows());
+        Assert.Equal([(0, 160), (0, 80)], Bars(page, Read(page, 0, 160, 9), Planned));
+        Assert.Contains("Q1 Rest", Text(page));
+    }
+
     private static JsonElement Quarters() => Table(("Q2", 40, 12), ("Q1", 200, null), ("Q3", 80, 15),
         ("Q4", 60, 25), ("Q4", 40, 5), ("Q3", 400, null));
 
