@@ -33,6 +33,7 @@ internal sealed record NativeGroupRank(int CountOffset, int DirectionOffset)
             !pool.Consistent(NativeFieldPool.GroupName) || pool.Count(NativeFieldPool.GroupName) != groups.Length ||
             !pool.Consistent(NativeFieldPool.Summary)) return;
         var definitions = pool.Entries(NativeFieldPool.Summary);
+        var captions = pool.Entries(NativeFieldPool.GroupName);
         if (definitions.Count != records.Count(r => r.Tag == 127)) return;
         var details = records.GetRange(block.First, block.DetailCount).ToLookup(r => r.ReadMutf8String(0, out _)!, StringComparer.OrdinalIgnoreCase);
         if (details.Any(d => d.Count() != 1)) return;
@@ -52,6 +53,7 @@ internal sealed record NativeGroupRank(int CountOffset, int DirectionOffset)
                 model.TopN is not { } top || top.Count != rank.Count || top.Bottom != rank.Bottom ||
                 top.DiscardOthers != rank.Discard || top.OthersName != rank.OthersName || model.SortOrderFormula != null ||
                 at + 2 >= records.Count || records[at + 1].Tag != 230 || records[at + 2].Tag != 137 ||
+                !OwnsCaption(captions[level], level) ||
                 ReadCondition(part, group, record, rank.Count) is not { } condition ||
                 details[group.Field].Any(r => r.Data[^1] != condition.Direction)) return;
 
@@ -68,6 +70,15 @@ internal sealed record NativeGroupRank(int CountOffset, int DirectionOffset)
             groups[level] = group with { EditableRankCount = group.Ranking!.Count };
             part.GroupRanks.Add(group.Id, rank);
         }
+    }
+
+    // The condition references caption slot "level". The caption itself (121) names
+    // its owner after the value descriptor (113): kind 0 and the zero-based group.
+    private static bool OwnsCaption(TslvRecord caption, int level)
+    {
+        if (caption.Schema != 0x700 || !NativeDatabaseFields.Nested(caption.Data, 113, out var value)) return false;
+        int at = 8 + value.Length;
+        return at + 3 <= caption.Data.Length && caption.Data[at] == 0 && caption.ReadInt16BE(at + 1) == level;
     }
 
     private static NativeGroupCondition? ReadCondition(ReportDefinitionPart part, LayoutGroup group, TslvRecord record, int count)
