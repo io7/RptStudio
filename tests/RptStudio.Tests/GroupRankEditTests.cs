@@ -205,10 +205,11 @@ public sealed class GroupRankEditTests
     }
 
     [Fact]
-    public void APlainGroupOrASortOfAllGroupsCannotAcquireALimit()
+    public void APlainGroupCanAcquireALimitButAnExistingSortOfAllGroupsCannot()
     {
         var design = Report(false);
-        AssertRankRefused(design);
+        var ranked = Order.SetOrder(design, "Bottom", new() { RankCount = 1 });
+        Assert.Equal(Payload(Rank(design, 1, bottom: true)), Payload(ranked));
         AssertRankRefused(Rank(design, 0));
         AssertRankRefused(Rank(design, 0, bottom: true, others: "The rest"));
     }
