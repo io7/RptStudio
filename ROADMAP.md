@@ -147,14 +147,17 @@ A footer can also hold only text, page numbers or formulas without a field. A fo
 
 At a detail or group break, a footer can repeat a summary that names a group in the detail table. The sum covers the whole group, even when the group continues. The [tests](tests/RptStudio.Tests/PageFooterGroupSummaryTests.cs) use invented records. This still needs comparison with a Crystal print.
 
-A page that ends at such a break can still lack its page footer:
+Directly bound database pictures and labels hidden by a field can now follow the same record as the amount beside them. [Picture checks](tests/RptStudio.Tests/PageFooterPictureTests.cs) cover null images, text over a picture, group breaks, full pages and hidden final details. [Footer checks](tests/RptStudio.Tests/PageFooterRecordTests.cs) cover fixed and growing text, conditional page counts and simple formulas that combine a field with the page count. These are synthetic tests. Independent Crystal prints for these combinations are missing.
 
-- A footer in which a page-number condition hides or formats an object, or a formula joins the number of pages with a field, is not repeated.
-- A footer with a database picture or an object hidden by a record is repeated only when the last page has the same last record.
+Some pages can still lack a footer after a break.
+
+- A condition that reads the page number to hide or format an object can prevent repetition. Check calculated images, decorated page counters and formulas combining records and page totals against an original print.
 - The page of a report header gets a footer of fields, page numbers and running totals. It has none when a condition hides one of the footer's objects, when a formula there runs while the report prints, or when the first detail is hidden.
 - A text object that joins the page number with a field is repeated only on a page where a section printed.
 
-On a full page, and where a subreport continues, a database picture, a group summary and an object that a record hides still follow the first record of the next page.
+A group summary on a full page can still use the first record of the next page. Check footer objects where a subreport continues, and check changes to page layout when a condition hides growing text that needs more space than the footer allows.
+
+For an on-demand subreport, position and width formulas move the caption, its border, fill and shadow together. [The caption tests](tests/RptStudio.Tests/ObjectLookPrintTests.Subreports.cs) compare both record-time and print-time formulas with a fixed frame at the same location. A subreport printed in place still lacks these adjustments. Neither case has a matching Crystal print here.
 
 ### Drawing positions on printed pages
 
