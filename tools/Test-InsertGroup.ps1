@@ -10,6 +10,138 @@ function Select-GroupChoice([string]$id, [string]$name) {
     if ($drop.Current.ExpandCollapseState -eq [Windows.Automation.ExpandCollapseState]::Expanded) { $drop.Collapse() }
 }
 
+# The group names, customers and subtotals of a printed page in print order.
+function Get-CustomerRows([string]$page) {
+    @($page -split '\r?\n' | ForEach-Object { $_.Trim() } |
+        Where-Object { $_ -cmatch '^(Key|Strategic|50\.00|75\.00)$|^(Alpha|Birch|Cedar)\s' } |
+        ForEach-Object { ($_ -split '\s+')[0] }) -join ','
+}
+
+# Ranks the open report's only group by its only sum, edits the ranking and removes it again.
+# The report must be saved. It stays open, saved and in ascending order.
+function Test-GroupRanking([string]$file, [string]$dataFile) {
+    $id = 'RptStudioGroupRanking'
+    $group = (Read-Report $file).Groups[0]
+    if ($group.RankField -cne 'customer.credit_limit' -or $group.CanRemoveRank -or $group.EditableRankCount) {
+        throw "The inserted group cannot get a ranking by its sum. Its rank field is '$($group.RankField)'."
+    }
+    $node = 'RptStudioGroup' + $group.Id
+
+    function Find-RankingControl([string]$suffix) {
+        $query = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::AutomationIdProperty), ($id + $suffix)
+        Find-EditorControls $query | Select-Object -First 1
+    }
+    function Open-Ranking([string]$count) {
+        $item = Editor-Control $node
+        $item.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        $item.SetFocus()
+        Invoke-EditorButton $id
+        Wait-For { (Get-EditorValue ($id + 'Count')) -ceq $count } "ranking dialog with the count $count" | Out-Null
+    }
+    function Close-Ranking([string]$button) {
+        Invoke-EditorButton ($id + 'Dialog' + $button)
+        # The shell refuses Undo and Save while the modal dialog is open.
+        Wait-For { !(Find-RankingControl 'DialogOK') } "ranking dialog closed by $button" | Out-Null
+    }
+    function Wait-Ranked([string]$ranking, [bool]$saved) {
+        Wait-For {
+            $shown = (Editor-Control 'RptStudioSelection').Current.Name
+            if ($shown -notmatch ('Group order: ' + $ranking + '(\s|$)')) { throw "The inspector shows '$shown'." }
+            $ide.ActiveDocument.Saved -eq $saved
+        } "the group order $ranking with Saved = $saved" | Out-Null
+    }
+    function Wait-Unranked([bool]$saved) {
+        Wait-For { (Order-Selected 'Ascending') -and $ide.ActiveDocument.Saved -eq $saved } "ascending order with Saved = $saved" | Out-Null
+    }
+    function Assert-PrintedGroups([string]$expected) {
+        Invoke-EditorButton 'RptStudioPrintPreview'
+        Wait-For { (Editor-Control 'RptStudioPrintPosition').Current.Name -match '^Page 1 of' } 'ranked group preview' | Out-Null
+        Show-PrintPanels
+        Set-EditorValue 'RptStudioPrintInput' (Get-Content $dataFile -Raw)
+        Invoke-EditorButton 'RptStudioPrintApply'
+        Wait-For {
+            $printed = Get-CustomerRows (Get-EditorValue 'RptStudioPrintText')
+            if ($printed -cne $expected) { throw "The preview has '$printed'." }
+            return $true
+        } "the printed groups $expected" | Out-Null
+        $message = (Editor-Control 'RptStudioPrintMessage').Current.Name
+        if ($message) { throw "The ranked groups printed with the message '$message'." }
+        Invoke-EditorButton 'RptStudioPrintClose'
+    }
+
+    # A plain group keeps its order buttons beside the button that creates a ranking.
+    (Editor-Control $node).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Wait-Unranked $true
+    Wait-For { (Editor-Control $id).Current.Name -clike 'Rank groups*' } 'button that creates a ranking' | Out-Null
+    Open-Ranking '5'
+    # Search only the dialog. The designer can show the same summary name.
+    $walker = [Windows.Automation.TreeWalker]::ControlViewWalker
+    $dialog = Editor-Control ($id + 'Count')
+    while ($dialog -and $dialog.Current.ControlType -ne [Windows.Automation.ControlType]::Window) { $dialog = $walker.GetParent($dialog) }
+    if (!$dialog) { throw 'The ranking dialog has no window.' }
+    $texts = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::ControlTypeProperty), ([Windows.Automation.ControlType]::Text)
+    Wait-For {
+        $dialog.FindAll([Windows.Automation.TreeScope]::Descendants, $texts) | Where-Object { $_.Current.Name.Contains('Sum of customer.credit_limit') }
+    } 'summary that ranks the groups' | Out-Null
+    Close-Ranking 'Cancel'
+    Wait-Unranked $true
+
+    # Accept the defaults, so the stored order proves both of them.
+    Open-Ranking '5'
+    Close-Ranking 'OK'
+    Wait-Ranked 'Top 5' $false
+    Invoke-DesignerHistory 'Edit.Undo' $node
+    Wait-Unranked $true
+    Invoke-DesignerHistory 'Edit.Redo' $node
+    Wait-Ranked 'Top 5' $false
+    Save-EditedReport $file
+    Close-Report $file
+    $created = (Read-Report $file).Groups[0]
+    if ($created.Order -cne 'Top 5' -or $created.EditableRankCount -ne 5 -or !$created.CanRemoveRank -or $created.CanEditOrder -or $created.RankField) {
+        throw "The saved ranking reopened as '$($created.Order)' with the count '$($created.EditableRankCount)'."
+    }
+    Open-Report $file -Designer
+    # Both groups fit in the top 5. The larger sum now comes first.
+    Assert-PrintedGroups 'Strategic,Alpha,Cedar,75.00,Key,Birch,50.00'
+
+    Open-Ranking '5'
+    Select-GroupChoice ($id + 'Direction') 'Bottom N'
+    Set-EditorValue ($id + 'Count') '1'
+    Close-Ranking 'OK'
+    Wait-Ranked 'Bottom 1' $false
+    Save-EditedReport $file
+    $edited = (Read-Report $file).Groups[0]
+    if ($edited.Order -cne 'Bottom 1' -or $edited.EditableRankCount -ne 1 -or !$edited.CanRemoveRank) {
+        throw "The edited ranking was saved as '$($edited.Order)'."
+    }
+    Assert-PrintedGroups 'Key,Birch,50.00'
+
+    Open-Ranking '1'
+    Select-GroupChoice ($id + 'Direction') 'Remove ranking'
+    Wait-For {
+        $count = Find-RankingControl 'Count'
+        (Find-RankingControl 'DialogOK') -and (!$count -or !$count.Current.IsEnabled)
+    } 'no count for a removed ranking' | Out-Null
+    Close-Ranking 'OK'
+    Wait-Unranked $false
+    Invoke-DesignerHistory 'Edit.Undo' $node
+    Wait-Ranked 'Bottom 1' $true
+    Invoke-DesignerHistory 'Edit.Redo' $node
+    Wait-Unranked $false
+    Save-EditedReport $file
+    Close-Report $file
+    $layout = Read-Report $file
+    $plain = $layout.Groups[0]
+    if ($plain.Order -cne 'Ascending' -or !$plain.CanEditOrder -or $plain.CanRemoveRank -or $plain.EditableRankCount -or
+        $plain.RankField -cne 'customer.credit_limit' -or $layout.RecordSorts.Keys.Kind -contains 'Summary' -or
+        $layout.Sections.Objects.Name -cnotcontains 'GroupSum1') {
+        throw 'Removing the ranking did not restore the ordinary group with its sum.'
+    }
+    Open-Report $file -Designer
+    Assert-PrintedGroups 'Key,Birch,50.00,Strategic,Alpha,Cedar,75.00'
+    Write-Host 'Installed Visual Studio ranked a group by its sum, printed the top and bottom groups, and removed the ranking.'
+}
+
 function Test-InsertGroup([string]$template, [string]$dataFile) {
     $file = Join-Path $temp 'Customer groups.rpt'
     Copy-Item $template $file
@@ -89,15 +221,13 @@ function Test-InsertGroup([string]$template, [string]$dataFile) {
         $value = (Editor-Control 'RptStudioPrintText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
         if ($value.Contains('Cedar')) { $value }
     } 'grouped customer names'
-    $customerRows = @($page -split '\r?\n' | ForEach-Object { $_.Trim() } |
-        Where-Object { $_ -cmatch '^(Key|Strategic|50\.00|75\.00)$|^(Alpha|Birch|Cedar)\s' } |
-        ForEach-Object { ($_ -split '\s+')[0] })
     if ((Editor-Control 'RptStudioPrintPosition').Current.Name -cne 'Page 1 of 1' -or
-        ($customerRows -join ',') -cne 'Key,Birch,50.00,Strategic,Alpha,Cedar,75.00') {
+        (Get-CustomerRows $page) -cne 'Key,Birch,50.00,Strategic,Alpha,Cedar,75.00') {
         throw "The new group printed incorrect headings, records or subtotals: $page"
     }
     Export-GroupPage $page 'Single customer group.pdf'
     Invoke-EditorButton 'RptStudioPrintClose'
+    Test-GroupRanking $file $dataFile
     Invoke-EditorButton 'RptStudioToolGroup'
     Select-GroupChoice 'RptStudioNewGroupField' 'customer.account_code'
     Select-GroupChoice 'RptStudioNewGroupOrder' 'Descending'
