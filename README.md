@@ -2,7 +2,7 @@
 
 RptStudio opens Crystal Reports `.rpt` templates in Visual Studio, Visual Studio Code or a local browser. Edit report layouts and embedded subreports, then save a native `.rpt` file. Its report engine runs on .NET 10 without the SAP runtime.
 
-Start with [the user guide](docs/user-guide.md). It says where the packages are, how to check, install and upgrade them, and what version 0.3.307 can do. See the [compatibility table](ROADMAP.md#compatibility-at-03278) for the workflows each desktop editor supports, the Windows checks still open and the limits of the archived print comparisons.
+Start with [the user guide](docs/user-guide.md). It says where the packages are, how to check, install and upgrade them, and what version 0.3.308 can do. See the [compatibility table](ROADMAP.md#compatibility-at-03278) for the workflows each desktop editor supports, the Windows checks still open and the limits of the archived print comparisons.
 
 For a source build, clone with `git clone --branch main --recurse-submodules https://github.com/io7/RptStudio.git`. In an existing checkout, run `git submodule update --init vendor/majorsilence.crystal` to get the pinned report parser. Both extension installers bundle the compiled parser.
 
@@ -162,6 +162,10 @@ You can also add an inner group to a report with running totals or static parame
 To decide the order of a group by hand, select it in the outline and choose **Specified order or formula…**. Choose **In specified order** and add named groups. Each has a name and a condition on the group field, such as **is one of** `North; South`. They print from the top down, and a record goes to the first group whose condition it meets. An empty named group does not print. **All other records** go together in one last group or stay in their own groups after the named ones. You can name groups on text, number and currency fields. RptStudio prints a report that discards the other records and keeps that choice, but does not store it in a new order.
 
 A report from Crystal can sort its groups by a summary, or print only the top or bottom N of them. It can leave the other groups out, or print them as one group with a name of its own. RptStudio ranks the groups by the stored summary, also in a linked subreport and for a group on a formula or a date interval. A group selection and a top or bottom N decide which groups print. The totals around those groups still count every record, and so does a cross-tab or a chart on the fields of the records. A running total, and a chart on the groups themselves, have only the groups that print. Print preview names the group when it cannot calculate the summary. It also names a cross-tab or a chart that counts only the groups that print, because it reads a value from the print.
+
+To keep only the five customer tiers with the highest total credit limit, group by tier and choose credit limit as the field to sum. Select the group in the outline and choose **Rank groups…**. Check which sum the dialog names. Accept **Top** and **5**, or choose **Bottom** and enter another count. The remaining groups disappear from the detail bands. The report total still includes their rows.
+
+**Rank groups…** needs a regular database group with one supported stored sum and no saved rows. To restore all groups, open the ranking again and choose **Remove ranking**. RptStudio offers removal only when it can restore the original group order and keep the detail sort keys.
 
 To change an existing ranking, select the group in the outline. Choose **Top N or Bottom N…** in Visual Studio or **Change Top N or Bottom N…** in VS Code. Choose the direction and enter a count from 1 to 32767. The summary and the treatment of remaining groups stay the same. The command appears only when RptStudio can match the stored sort to its group and summary. Reports with saved rows keep their original ranking.
 
