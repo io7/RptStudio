@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Runtime.CompilerServices;
 using System.Xml.Linq;
 using Majorsilence.Crystal.Converter;
 using Majorsilence.Crystal.Model;
@@ -37,10 +36,6 @@ internal sealed class PrintDrilldowns
             string.Equals(sites[id].Design.PreviewTabCaptionField, "@" + field.TrimStart('@'), StringComparison.OrdinalIgnoreCase);
     }
 
-    // Reuse the pinned converter's binding rules, including named, inherited and formula links.
-    [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "SubreportParameterBindings")]
-    private static extern List<(string ChildParam, string ParentExpr)> Bindings(RdlConverter? converter, SubreportObject sub, ReportDefinition report);
-
     internal static PrintDrilldowns? Mark(ReportDefinition report, ReportLayout? layout, ref string rdl)
     {
         if (layout == null || !report.Sections.Any(s => s.Objects.Any(o => o is SubreportObject { OnDemand: true, Report: not null }))) return null;
@@ -58,7 +53,7 @@ internal sealed class PrintDrilldowns
                 var design = objects[ordinal];
                 var fields = sub.Report.Fields.OfType<ParameterField>().ToDictionary(RdlConverter.ParameterRdlName, StringComparer.OrdinalIgnoreCase);
                 var bindings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                foreach (var (key, expression) in PrintFieldNames.Convert(report, () => Bindings(null, sub, report)))
+                foreach (var (key, expression) in PrintFieldNames.Convert(report, () => PrintSubreportParameters.Bindings(null, sub, report)))
                     if (fields.TryGetValue(key, out var field) && !sub.ParameterValueOverrides.ContainsKey(field.Name))
                     {
                         string value = expression.TrimStart('=');

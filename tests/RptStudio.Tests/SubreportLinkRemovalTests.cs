@@ -1,6 +1,8 @@
 using System.Text.Json;
 using RptStudio.Core;
+using RptStudio.Printing;
 using RptStudio.VisualStudio;
+using UglyToad.PdfPig;
 using Xunit;
 using static RptStudio.Tests.CrewReport;
 
@@ -54,18 +56,86 @@ public sealed class SubreportLinkRemovalTests
         return JsonSerializer.Deserialize<NativeEdit>(json, NativeEdit.JsonOptions(true))!;
     }
 
-    private static async Task<string> Printed(ReportDocument doc, string? first = null)
+    private static JsonElement Input(string? first = null, string? region = "North")
     {
-        object Item(string region, string title) => new Dictionary<string, string> { ["items.region"] = region, ["items.title"] = title };
+        object Item(string area, string title) => new Dictionary<string, string> { ["items.region"] = area, ["items.title"] = title };
         var data = new Dictionary<string, object>
         {
-            ["rows"] = new[] { new Dictionary<string, string> { ["orders.region"] = "North", ["orders.other"] = "South" } },
+            ["rows"] = new[] { new Dictionary<string, string?> { ["orders.region"] = region, ["orders.other"] = "South" } },
             ["subreports"] = new { Lines = new[] { Item("North", "Pine"), Item("South", "Palm"), Item("North", "Skip") } }
         };
         if (first != null) data["subreportParameters"] = new { First = new Dictionary<string, string> { [Key] = first } };
-        var (text, warnings) = await PrintAsync(doc.SaveDesign(new()), JsonSerializer.SerializeToElement(data));
+        return JsonSerializer.SerializeToElement(data);
+    }
+
+    private static async Task<string> Printed(ReportDocument doc, string? first = null)
+    {
+        var (text, warnings) = await PrintAsync(doc.SaveDesign(new()), Input(first));
         Assert.Empty(warnings);
         return text;
+    }
+
+    private static ReportDocument Guarded(ReportDocument doc)
+    {
+        var slot = Child(doc).Scripts.Single(s => s.Kind == "Record selection");
+        const string guard = "Not HasValue({?" + Key + "}) Or {items.region} = {?" + Key + "}";
+        return Open(doc.SetScript(new("/1", slot.Name, "Crystal", "Boolean", Rule + " And (" + guard + ")")
+            { Kind = slot.Kind, Ordinal = slot.Ordinal }));
+    }
+
+    private static async Task CheckRows(ReportDocument doc, string[] expected, bool linked, string? region = "North",
+        string? answer = null, string placement = "First")
+    {
+        var data = Input(answer, region);
+        var inline = await PrintedReport.RenderAsync(doc.SaveDesign(new()), data);
+        Assert.Equal(expected, Words(inline));
+        var file = doc.SetObjectFormat(new(new("", Placement(doc, placement).FormatIndex!.Value), [new("OnDemand", "true")]));
+        var target = Assert.Single((await PrintedReport.RenderAsync(file, data)).Links).Target;
+        if (linked) Assert.Equal(region, target.Parameters[Key]);
+        else Assert.Empty(target.Parameters);
+        var opened = await SubreportPreview.RenderAsync(file, data, [target]);
+        Assert.Equal(expected, Words(opened));
+
+        static string[] Words(PrintedReport print)
+        {
+            using var pdf = PdfDocument.Open(print.Pdf);
+            return pdf.GetPages().SelectMany(p => p.GetWords()).Select(w => w.Text).ToArray();
+        }
+    }
+
+    [Fact]
+    public async Task RetainedSelectionUsesOnlyThePlacementAnswerAfterRemoval()
+    {
+        var doc = Parent();
+        var linked = Guarded(Open(doc.SetSubreportLink(new(Placement(doc, "First").Id, Key, "orders.region", "Create"))));
+        var reopened = Open(Remove(linked, "First", visualStudio: false).Apply(linked));
+        Assert.Equal(Child(linked).Selections.Record, Child(reopened).Selections.Record);
+        await CheckRows(reopened, ["Pine", "Palm"], linked: false);
+        await CheckRows(reopened, ["Palm"], linked: false, answer: "South");
+        await CheckRows(linked, ["Pine"], linked: true);
+        await CheckRows(linked, [], linked: true, region: null);
+    }
+
+    [Fact]
+    public async Task OnlyTheSecondPlacementLostItsLink()
+    {
+        var doc = Parent(shared: true);
+        doc = Guarded(Open(doc.SetSubreportLinks([
+            new(Placement(doc, "First").Id, Key, "orders.region", "Create"),
+            new(Placement(doc, "Second").Id, Key, "orders.other", "Add")
+        ])));
+        var reopened = Open(Remove(doc, "Second", visualStudio: false).Apply(doc));
+        // The first placement has a null key. Only the second can print rows.
+        await CheckRows(reopened, ["Pine", "Palm"], linked: false, region: null, placement: "Second");
+    }
+
+    [Fact]
+    public async Task AnImplicitLinkStillNeedsItsParentKey()
+    {
+        var doc = Guarded(Open(Parent().SetParameter(new("/1", "Create", Definition: new() { Name = Key, Type = "String" }))));
+        Assert.Null(Placement(doc, "First").SubreportLinks);
+        await CheckRows(doc, ["Pine"], linked: true);
+        await CheckRows(doc, [], linked: true, region: null);
     }
 
     [Theory]

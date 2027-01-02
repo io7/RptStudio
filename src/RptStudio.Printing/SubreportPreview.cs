@@ -34,6 +34,11 @@ public static class SubreportPreview
             if (sub is not { OnDemand: true, Report: not null } || target.Parameters == null)
                 throw new ArgumentException("The selected on-demand subreport is unavailable. Refresh the main report.");
             scope = PrintData.ChildScope(scope, sub);
+            // Two placements of the same child can have different links. Read the
+            // placement before descending into the shared child layout.
+            var design = PrintReportFooterBreaks.Placements(parsed.Report!, layout, includeOnDemand: true)
+                .FirstOrDefault(p => ReferenceEquals(p.Placement, sub)).Design;
+            var unlinked = design?.SubreportId == scope ? design.LinkTable?.UnlinkedParameters : null;
             layout = layout.Subreports.FirstOrDefault(s => s.Id == scope)?.Layout
                 ?? throw new ArgumentException("The selected on-demand subreport is unavailable. Refresh the main report.");
             file.Position = 0;
@@ -45,13 +50,13 @@ public static class SubreportPreview
             ReportDocument.CheckFileSize(output.Length);
             template = output.ToArray();
             bool hasAnswers = child.EnumerateEntries().Any(e => e.Name.StartsWith("ReportParametersStream ", StringComparison.Ordinal));
-            data = ChildData(parsed.Report!, sub, data, target, layout, savedSelection, hasAnswers ? template : null);
+            data = ChildData(parsed.Report!, sub, data, target, layout, unlinked, savedSelection, hasAnswers ? template : null);
         }
         return await PrintedReport.RenderCoreAsync(template, data, clock, applySavedSelection: savedSelection, mainReport: false, dataRead: read);
     }
 
     private static JsonElement ChildData(ReportDefinition parent, SubreportObject sub, JsonElement input, SubreportTarget target,
-        ReportLayout layout, bool savedSelection, byte[]? childWithAnswers)
+        ReportLayout layout, IReadOnlyList<string>? unlinked, bool savedSelection, byte[]? childWithAnswers)
     {
         string scope = PrintData.ChildScope("", sub);
         var result = new Dictionary<string, object?>();
@@ -93,10 +98,10 @@ public static class SubreportPreview
             foreach (var (name, intervals) in ranges) saved[name] = intervals;
             selectionValues = new(parameters, StringComparer.OrdinalIgnoreCase);
             foreach (var (name, value) in saved)
-                if (!sub.Links.ContainsKey(name) && !name.StartsWith("Pm-", StringComparison.OrdinalIgnoreCase))
+                if (!PrintSubreportParameters.IsParentLink(sub, name, unlinked))
                     selectionValues.TryAdd(name, value);
         }
-        if (!PrintSubreportParameters.HasDrillSelectionValues(sub, layout, selectionValues, savedSelection))
+        if (!PrintSubreportParameters.HasDrillSelectionValues(sub, layout, selectionValues, savedSelection, unlinked))
         {
             result.Remove("tables");
             result["rows"] = Array.Empty<object>();

@@ -269,8 +269,8 @@ internal sealed class ReadTimeFormulas
 
     // Each placement has its own links. Only the record filter belongs here.
     // The saved data filter can use the counter after this pass.
-    internal string? OrderFor(SubreportObject placement) => orderRdl == null || orderModel?.RecordSelectionFormula == null
-        ? orderRdl : PrintSubreportParameters.RequireParentKeys(placement, orderRdl);
+    internal string? OrderFor(string[] parentKeys) => orderRdl == null || orderModel?.RecordSelectionFormula == null
+        ? orderRdl : PrintSubreportParameters.RequireParentKeys(parentKeys, orderRdl);
 
     internal async Task<(DataTable Rows, ReadPass Pass)> ChildRowsAsync(DataTable input,
         IReadOnlyDictionary<string, object?> parameters, IReadOnlySet<string> ranges, PrintClock clock, int instance, string rdl,

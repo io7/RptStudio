@@ -329,10 +329,21 @@ internal static class PrintParameters
         Dictionary<SubreportObject, IReadOnlyDictionary<string, bool>>? answers)
     {
         var linked = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        HashSet<string>? fieldBindings = null;
         // A parameter without a link has the answer of the same one in the report that holds the subreport.
         foreach (var field in sub.Report!.Fields.OfType<ParameterField>())
+        {
             if (string.IsNullOrEmpty(field.DefaultValue) && parent.Fields.OfType<ParameterField>().Any(p => p.Name.Equals(field.Name, StringComparison.OrdinalIgnoreCase)))
                 linked[field.Name] = inherited(field);
+            // An implicit field link is bound per row, just like an explicit one.
+            // Removed links already have an override, including a null for no answer.
+            if (!field.Name.StartsWith("Pm-", StringComparison.OrdinalIgnoreCase) || sub.Links.ContainsKey(field.Name) ||
+                sub.ParameterValueOverrides.ContainsKey(field.Name)) continue;
+            fieldBindings ??= PrintSubreportParameters.Bindings(null, sub, parent)
+                .Where(b => b.ParentExpr.StartsWith("=Fields!", StringComparison.Ordinal))
+                .Select(b => b.ChildParam).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (fieldBindings.Contains(RdlConverter.ParameterRdlName(field))) linked[field.Name] = true;
+        }
         foreach (var (child, source) in sub.Links)
             linked[child.TrimStart('?')] = !source.StartsWith('?') || parentAnswered(source[1..]);
         foreach (var (child, value) in sub.ParameterValueOverrides)
