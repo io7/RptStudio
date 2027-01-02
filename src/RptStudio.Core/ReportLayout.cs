@@ -612,7 +612,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             return band;
         }).ToArray();
         part.GroupInsertion = NativeGroupInsertion.Read(part, report, sections, nativeTotals);
-        part.SummaryPool = report.Groups.Count > 0 ? NativeGroupSummary.Read(part) : null;
+        part.SummaryPool = report.Groups.Count > 0 ? NativeGroupSummary.Read(part, report) : null;
         part.ReportSummaryFooter = sections.Select((section, i) => (section, i))
             .Where(p => p.section.Type == SectionType.ReportFooter &&
                 part.WritableSections.TryGetValue(bands[p.i].FileIndex, out var written) && part.SummaryPool?.CanPlace(written) == true)

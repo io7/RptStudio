@@ -2,6 +2,7 @@ using System.Text.Json;
 using Majorsilence.Crystal.Parser.Chunks;
 using RptStudio.Core;
 using RptStudio.Printing;
+using RptStudio.VisualStudio;
 using Xunit;
 using static RptStudio.Tests.NativeReportFixture;
 
@@ -103,6 +104,91 @@ public sealed class GroupRankedSummaryTests
             definition.Secondary.Name, definition.Secondary.Slot);
     }
 
+    private static byte[] WithFormula()
+    {
+        // Two group order formulas precede Adjusted. A different formula follows it.
+        byte[] report = ReportDocument.Open(TwoLevels()).SetScript(new("", "Adjusted", "Crystal", "Number", "{sales.amount} * 2 + 1"));
+        return ReportDocument.Open(report).SetScript(new("", "Other", "Crystal", "Number", "{sales.amount} + 100"));
+    }
+
+    // Hand-calculated formula values: North 5, 5, 5, 11, 11, 17 and South 21.
+    [Theory, InvariantCulture]
+    [InlineData("Median", null, 13, "8.00 21.00 11.00")]
+    [InlineData("Percentile", 75, 14, "14.00 21.00 17.00")]
+    [InlineData("NthLargest", 2, 15, "11.00 17.00")]
+    [InlineData("NthSmallest", 4, 16, "11.00 11.00")]
+    [InlineData("Mode", null, 17, "5.00 21.00 5.00")]
+    [InlineData("NthMostFrequent", 2, 18, "11.00 11.00")]
+    public async Task BothEditorsRankAFormulaInGroupAndReportFooters(string function, int? parameter, int operation, string expected)
+    {
+        var doc = ReportDocument.Open(WithFormula());
+        int slot = doc.Layout.Scripts.Single(s => s.Name == "Adjusted").Ordinal;
+        var web = JsonSerializer.SerializeToElement(doc.Layout, JsonSerializerOptions.Web);
+        var source = web.GetProperty("summarySources").EnumerateArray().Single(s => s.GetProperty("source").GetString() == "@Adjusted");
+        Assert.True(source.GetProperty("rankedOnly").GetBoolean());
+        Assert.True(web.GetProperty("summaryFunctions").EnumerateArray().Single(f => f.GetProperty("name").GetString() == function)
+            .GetProperty("ranked").GetBoolean());
+        var group = JsonSerializer.SerializeToUtf8Bytes(new { revision = doc.Layout.Revision,
+            insertSummary = new { groupId = ":g0", field = "@Adjusted", function, parameter } });
+        doc = ReportDocument.Open(JsonSerializer.Deserialize<NativeEdit>(group, NativeEdit.JsonOptions(true))!.Apply(doc));
+
+        var host = EngineJson.Deserialize<TemplateLayout>(JsonSerializer.SerializeToUtf8Bytes(doc.Layout));
+        var choice = Assert.Single(host.SummaryFunctions, f => f.Name == function);
+        var field = Assert.Single(host.SummarySources, s => s.Source == "@Adjusted" && choice.Takes(s));
+        Assert.DoesNotContain(host.SummaryFunctions, f => !f.Ranked && f.Takes(field));
+        var total = EngineJson.Serialize(new TemplateWrite
+        {
+            Revision = host.Revision!,
+            InsertSummary = new() { GroupId = ":g0", Field = field.Source, Function = choice.Name, Parameter = parameter, WholeReport = true }
+        });
+        byte[] saved = JsonSerializer.Deserialize<NativeEdit>(total, NativeEdit.JsonOptions(true))!.Apply(doc);
+        var records = TslvReader.ReadAll(Payload(saved)).Where(r => r.Tag == 127).ToArray();
+        Assert.Equal([1, 0], records.Select(r => Definition(r).Group));
+        Assert.All(records, record =>
+        {
+            Assert.True(NativeDatabaseFields.Nested(record.Data, 126, out var body));
+            var stored = Assert.IsType<NativeSummaryDefinition>(NativeSummaryDefinition.Read(body));
+            Assert.Equal(operation, stored.Operation);
+            Assert.Equal(parameter ?? 0, stored.Parameter);
+            Assert.Equal(new NativeSummaryDefinition.Reference("@Adjusted", 1, slot), stored.Summarized);
+            Assert.Equal(new NativeSummaryDefinition.Reference("", 0, ushort.MaxValue), stored.Secondary);
+        });
+        var rows = Rows([Sales[0], Sales[0], Sales[0], Sales[4], Sales[4], Sales[2], Sales[6]]);
+        var print = await PrintedReport.RenderAsync(saved, JsonSerializer.SerializeToElement(rows));
+        Assert.Empty(print.Warnings);
+        Assert.Equal(expected.Split(' '), Numbers(PrintedReport.ReadPage(print.Pdf, 1).Text));
+    }
+
+    [Fact]
+    public void OnlyUnambiguousNumericRecordFormulasCanBeRankedAndNeverUsedAsWeights()
+    {
+        var doc = ReportDocument.Open(WithFormula());
+        doc = ReportDocument.Open(doc.SetScript(new("", "City", "Crystal", "String", "{sales.city}")));
+        doc = ReportDocument.Open(doc.SetScript(new("", "Later", "Crystal", "Number", "RecordNumber")));
+        doc = ReportDocument.Open(doc.SetScript(new("", "BasicValue", "Basic", "Number", "formula = {sales.amount} + 1")));
+        foreach (string name in new[] { "Value.Net", "Net-Value", "Net_Value" })
+            doc = ReportDocument.Open(doc.SetScript(new("", name, "Crystal", "Number", "{sales.amount}")));
+        Assert.Equal(["@Adjusted", "@Other"], doc.Layout.SummarySources.Where(s => s.RankedOnly).Select(s => s.Source));
+        foreach (string field in new[] { "@City", "@Later", "@BasicValue", "@Value.Net", "@Net-Value", "@Net_Value", "@Group #1 Order" })
+            Assert.Throws<ArgumentException>(() => doc.InsertGroupSummary(new(":g0", field, "Median")));
+        foreach (string function in new[] { "Sum", "Count", "Maximum", "WeightedAverage" })
+            Assert.Throws<ArgumentException>(() => doc.InsertGroupSummary(new(":g0", "@Adjusted", function)));
+        Assert.Throws<ArgumentException>(() => doc.InsertGroupSummary(new(":g0", "sales.amount", "WeightedAverage", SecondaryField: "@Adjusted")));
+        Assert.Throws<ArgumentException>(() => doc.InsertGroupSummary(new(":g0", "@Adjusted", "NthSmallest", 0)));
+        Assert.Throws<ArgumentException>(() => doc.InsertGroupSummary(new(":g0", "@Adjusted", "Median", PercentageOf: "Report")));
+    }
+
+    [Fact]
+    public void APlacedRankedSummaryStillNeedsANumberWhenTheFormulaChanges()
+    {
+        var saved = ReportDocument.Open(WithFormula()).InsertGroupSummary(new(":g0", "@Adjusted", "NthLargest", 2));
+        var doc = ReportDocument.Open(saved);
+        int slot = doc.Layout.Scripts.Single(s => s.Name == "Adjusted").Ordinal;
+        var error = Assert.Throws<ArgumentException>(() =>
+            doc.SetScript(new("", "Adjusted", "Crystal", "String", "{sales.city}") { Ordinal = slot }));
+        Assert.Contains("needs a number", error.Message);
+    }
+
     [Fact]
     public async Task AWholeNumberColumnGivesTheSameRankedValues()
     {
@@ -122,16 +208,38 @@ public sealed class GroupRankedSummaryTests
         Assert.Empty(Numbers(PrintedReport.ReadPage(print.Pdf, 1).Text));
     }
 
-    [Fact]
-    public async Task RankedSummariesPrintInASubreport()
+    private static byte[] Embed(byte[] report)
     {
         byte[] parent = ReportDocument.CreateBlank();
         var sections = ReportDocument.Open(parent).Layout.Sections;
         int footer = sections.ToList().FindIndex(s => s.Name == "Report footer");
-        parent = ReportDocument.Open(parent).InsertControl(new("", footer, "Subreport", "Sales", new(0, 0, 8000, 600))
+        return ReportDocument.Open(parent).InsertControl(new("", footer, "Subreport", "Sales", new(0, 0, 8000, 600))
         {
-            Report = TwoLevels(), ReportName = "Sales.rpt"
+            Report = report, ReportName = "Sales.rpt"
         });
+    }
+
+    [Fact, InvariantCulture]
+    public async Task ASubreportRanksItsOwnFormulaValues()
+    {
+        var parent = ReportDocument.Open(Embed(WithFormula()));
+        var child = Assert.Single(parent.Layout.Subreports);
+        Assert.Contains(child.Layout.SummarySources, s => s.Source == "@Adjusted" && s.RankedOnly);
+        byte[] saved = parent.InsertGroupSummary(new(child.Id + ":g1", "@Adjusted", "Median"));
+        var input = JsonSerializer.SerializeToElement(new
+        {
+            rows = Array.Empty<object>(),
+            subreports = new Dictionary<string, object> { [child.Id] = Rows(Sales.Where(s => s.Amount != null)) }
+        });
+        var print = await PrintedReport.RenderAsync(saved, input);
+        Assert.Empty(print.Warnings);
+        Assert.Equal(["5.00", "11.00", "21.00"], Numbers(PrintedReport.ReadPage(print.Pdf, 1).Text));
+    }
+
+    [Fact]
+    public async Task RankedSummariesPrintInASubreport()
+    {
+        byte[] parent = Embed(TwoLevels());
         var child = Assert.Single(ReportDocument.Open(parent).Layout.Subreports);
         parent = AddToEveryFooter(parent, child.Id, "Median", null);
 

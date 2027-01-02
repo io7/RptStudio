@@ -139,7 +139,10 @@ internal sealed class NativeGroupInsertion
         };
     }
 
-    private static IEnumerable<NativeGroupField> FormulaGroups(ReportDefinitionPart part, ReportDefinition report, int start, int count)
+    // Summaries can still be added when the band layout prevents inserting a new group.
+    internal IEnumerable<NativeGroupField> FormulaFields => Bindings.Values.Where(f => f.Pool == NativeFieldPool.Formula.Pool);
+
+    internal static IEnumerable<NativeGroupField> FormulaGroups(ReportDefinitionPart part, ReportDefinition report, int start, int count)
     {
         if (report.ConvertDatabaseNulls || count == 0) yield break;
         var modeled = report.Fields.OfType<FormulaField>().ToLookup(f => f.Name.TrimStart('@'), StringComparer.OrdinalIgnoreCase);

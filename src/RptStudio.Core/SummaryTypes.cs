@@ -33,8 +33,11 @@ internal static class SummaryTypes
                 !NativeFieldPool.HasReference(part.Payload, NativeFieldPool.Summary.Pool, summary, total.Summarized.Name.TrimStart('@'))) continue;
             var (what, change) = record.Tag == 128 ? ($"The running total {{#{total.Name}}}", "the running total")
                 : listed ? (total.Name.Length > 0 ? $"The summary {total.Name}" : $"A summary of {{@{formula.Name}}}", "the summary") : ($"The chart's {total.Name}", "the chart");
-            // A count, the largest and the smallest take any value.
-            if (RunningTotalOptions.NeedsNumber(total.Operation) && !Numeric(next))
+            // A placed ranked summary reads only numeric formulas, even for operations such as
+            // Mode and Nth largest that a running total can apply to text.
+            bool ranked = listed && record.Tag == 127 && total.Operation is >= 13 and <= 18 &&
+                part.Controls.Any(c => c.SummarySlot == summary);
+            if ((ranked || RunningTotalOptions.NeedsNumber(total.Operation)) && !Numeric(next))
                 return $"{what} calculates with {own} and needs a number. Change {change} first";
         }
         return null;

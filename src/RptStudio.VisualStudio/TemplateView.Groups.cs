@@ -136,12 +136,12 @@ internal sealed partial class TemplateView
             summaryArgumentLabel.Content = function.Argument == "Rank" ? "Rank" : "Percentile (0–100)";
             summaryArgument.Text = function.Argument == "Rank" ? "2" : "50";
         }
-        var numbers = current.SummarySources.Where(f => f.Numeric).Select(f => f.Source).ToArray();
+        var numbers = current.SummarySources.Where(f => f.Numeric && !f.RankedOnly).Select(f => f.Source).ToArray();
         var previousWeight = summaryWeight.SelectedItem as string;
         summaryWeight.ItemsSource = numbers;
         if (numbers.Length > 0) summaryWeight.SelectedIndex = Math.Max(0, Array.IndexOf(numbers, previousWeight));
         var previous = summaryField.SelectedItem as string;
-        var fields = current.SummarySources.Where(f => f.Numeric || !function.NumericOnly || function.TextAndDates && f.TextOrDate).Select(f => f.Source).ToArray();
+        var fields = current.SummarySources.Where(function.Takes).Select(f => f.Source).ToArray();
         summaryField.ItemsSource = fields;
         summaryField.SelectedIndex = Math.Max(0, Array.IndexOf(fields, previous));
     }
