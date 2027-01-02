@@ -432,6 +432,19 @@ internal sealed partial class PrintAllRecords
     /// <summary>The records that a chart reads: every one, or those that print.</summary>
     internal static DataTable Records(XElement chart, DataTable rows) => ReadsAll(chart) && rows.ExtendedProperties[Key] is Counted counted ? counted.Records : rows;
 
+    // Expand each visible group once, in print order. The original group numbers
+    // distinguish equal keys under different parents. A record rejected by the
+    // record selection has no group number and must never enter a subtotal.
+    internal static (DataTable Records, int[] Indices)? GroupRecords(DataTable rows, int[] order, int level)
+    {
+        if (rows.ExtendedProperties[Key] is not Counted { Groups.Length: > 0 } counted) return null;
+        var visible = order.Select(i => counted.Group(rows.Rows[i], level)).Distinct().ToArray();
+        if (visible.Contains(0)) return null;
+        var members = Enumerable.Range(0, counted.Groups.Length).Where(i => counted.Groups[i] != null)
+            .ToLookup(i => counted.Groups[i]!.Levels[level]);
+        return (counted.Records, visible.SelectMany(group => members[group]).ToArray());
+    }
+
     /// <summary>Gives the report the records that print, and its other dataset every record.</summary>
     internal static async Task SetDataAsync(Report report, DataTable rows, string scope)
     {

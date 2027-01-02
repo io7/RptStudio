@@ -706,12 +706,12 @@ public sealed class GroupTotalsPrintTests
         return doc.InsertControl(new("", doc.Layout.Sections.ToList().FindIndex(s => s.Name == section), "Chart", "Bars", new(0, 400, 7200, 4320)) { Chart = new("Bar", category, [new(Amount)]) });
     }
 
-    private static async Task<byte[]> Bars(byte[] report, params int[] ids)
+    private static async Task CheckBars(byte[] report, int high, int ticks, int[] values, params int[] ids)
     {
         var print = await PrintedReport.RenderAsync(report, Rows(ids.Length == 0 ? Ledger : Ledger.Where(r => ids.Contains(r.Id))));
         Assert.Empty(print.Warnings);
         using var pdf = UglyToad.PdfPig.PdfDocument.Open(print.Pdf);
-        return Assert.Single(pdf.GetPages().SelectMany(p => p.GetImages())).RawBytes.ToArray();
+        ChartAuthoringPrintTests.AssertPositiveBars(Assert.Single(pdf.GetPages()), high, ticks, values);
     }
 
     // The expected chart is that of a report where every group prints, on the records with these ids.
@@ -728,8 +728,13 @@ public sealed class GroupTotalsPrintTests
     public async Task AChartOnAGroupShowsTheGroupsThatPrint(string category, string kind, params int[] ids)
     {
         byte[] report = Chart(Summaries(), category);
-        Assert.Equal(await Bars(EveryGroup(report), ids), await Bars(Kinds(report).Single(k => k.Kind == kind).Report));
-        Assert.NotEqual(await Bars(EveryGroup(report), 4), await Bars(EveryGroup(report), ids));
+        bool region = category == "ledger.region";
+        var records = Ledger.Where(row => ids.Contains(row.Id));
+        int[] expected = region ? records.GroupBy(row => row.Region).Select(g => (int)g.Sum(row => row.Amount)).ToArray()
+            : records.GroupBy(row => row.Id).Select(g => (int)g.Sum(row => row.Amount)).ToArray();
+        await CheckBars(EveryGroup(report), region ? 80 : 50, region ? 9 : 6, expected, ids);
+        await CheckBars(Kinds(report).Single(k => k.Kind == kind).Report, region ? 80 : 50, region ? 9 : 6, expected);
+        await CheckBars(EveryGroup(report), 50, 6, [50], 4);
     }
 
     [Theory]
@@ -738,10 +743,11 @@ public sealed class GroupTotalsPrintTests
     public async Task AChartOnAFieldCountsTheGroupsThatDoNotPrint(string section)
     {
         byte[] report = Chart(ReportDocument.Open(Table()).InsertGroup(new("", "ledger.region", "Ascending", Amount)), "ledger.id", section);
-        byte[] all = await Bars(EveryGroup(report));
-        Assert.Equal(all, await Bars(Selected(report, "Sum({ledger.amount}, {ledger.region}) > 60")));
-        Assert.Equal(all, await Bars(Rank(report, 1)));
-        Assert.NotEqual(all, await Bars(EveryGroup(report), 1, 2, 3));
+        int[] all = [10, 25, 40, 50, 3, 7];
+        await CheckBars(EveryGroup(report), 50, 6, all);
+        await CheckBars(Selected(report, "Sum({ledger.amount}, {ledger.region}) > 60"), 50, 6, all);
+        await CheckBars(Rank(report, 1), 50, 6, all);
+        await CheckBars(EveryGroup(report), 40, 9, [10, 25, 40], 1, 2, 3);
     }
 
     [Theory]

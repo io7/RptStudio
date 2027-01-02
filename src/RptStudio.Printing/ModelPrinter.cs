@@ -359,10 +359,13 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
             var charted = PrintChartPalette.NeedsSelection(printModel, layout)
                 ? await SelectionProbe.SelectedIndicesAsync(mainRdl, rows, parms) : null;
             printRdl = PrintChartPalette.Apply(printModel, printRdl, rows, layout, charted);
-            var authored = PrintAuthoredChart.NeedsSelection(printModel, layout)
-                ? charted ?? await SelectionProbe.SelectedIndicesAsync(mainRdl, rows, parms) : null;
+            // A group selection can remove and renumber rows. Probe the record filter on
+            // the original table so its indices still include records in discarded groups.
+            var authored = rows == rootData ? charted : null;
+            if (authored == null && PrintAuthoredChart.NeedsSelection(printModel, layout))
+                authored = await SelectionProbe.SelectedIndicesAsync(mainRdl, rootData, parms);
             var groupOrder = await PrintAuthoredChart.GroupOrderAsync(printModel, mainRdl, rows, layout, parms);
-            printRdl = PrintAuthoredChart.Apply(printModel, printRdl, rows, layout, authored, groupOrder: groupOrder);
+            printRdl = PrintAuthoredChart.Apply(printModel, printRdl, rootData, layout, authored, groupOrder: groupOrder);
         }
         else printRdl = PrintAuthoredChart.Apply(printModel, printRdl, null, layout, null);
 

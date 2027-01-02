@@ -81,6 +81,12 @@ public sealed class ChartAuthoringPrintTests
             .Where(r => r.Right <= axis.Right + 0.1).OrderBy(r => r.Left)
             .Select(r => (Math.Round(axis.Value(r.Bottom), 2), Math.Round(axis.Value(r.Top), 2))).ToArray();
 
+    internal static void AssertPositiveBars(Page page, int high, int ticks, params int[] values)
+    {
+        AssertTicks(page, "0", high.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        Assert.Equal(values.Select(value => (0d, (double)value)), Bars(page, Read(page, 0, high, ticks), Planned));
+    }
+
     // Rules of one colour drawn for a zero.
     private static double[] Rules(Page page, Axis axis, string color) =>
         page.Paths.Where(p => p.IsStroked && Hex(p.StrokeColor) == color && p.GetBoundingRectangle() is { Height: < 0.01 })
@@ -186,17 +192,71 @@ public sealed class ChartAuthoringPrintTests
         Assert.DoesNotContain("without a value", text);
     }
 
-    [Fact, InvariantCulture]
-    public async Task ASharedCategoryCountsOnlyRecordsFromSelectedGroups()
+    [Theory, InvariantCulture]
+    [InlineData("Report header", false)]
+    [InlineData("Report footer", false)]
+    [InlineData("Report header", true)]
+    [InlineData("Report footer", true)]
+    public async Task ARecordCategoryIncludesRejectedGroupsButExcludesRejectedRecords(string section, bool rank)
     {
         var doc = ReportDocument.Open(Sales().InsertGroup(new("", "Sales.Region", "Ascending", "Sales.Planned")));
-        var report = doc.InsertControl(Chart(doc, "Bar", "Sales.Planned"));
-        report = TopNPrintTests.Select(report, "Group selection", "Sum({Sales.Planned}, {Sales.Region}) > 50");
+        var report = doc.InsertControl(Chart(doc, "Bar", "Sales.Planned", "Sales.Actual") with { Section = Section(doc, section) });
+        report = TopNPrintTests.Select(report, "Record selection", "{Sales.Planned} < 150");
+        report = rank ? TopNPrintTests.Rank(report, 1, field: "Sales.Planned")
+            : TopNPrintTests.Select(report, "Group selection", "Sum({Sales.Planned}, {Sales.Region}) > 50");
         var page = await Print(ReportDocument.Open(report), Rows());
-        // North and South both have Q1. Only North contributes, even if report totals include South.
-        var axis = Read(page, 0, 160, 9);
-        Assert.Equal([(0, 80), (0, 120), (0, 150)], Bars(page, axis, Planned).OrderBy(bar => bar.To));
+        // Only North prints. South still adds 40 and 30 to Q1. The record filter removes Q4.
+        var axis = Read(page, -40, 160, 6);
+        Assert.Equal([(0, 160), (0, 80)], Bars(page, axis, Planned));
         Assert.Equal([0], Rules(page, axis, Planned));
+        Assert.Equal([(0, 125), (-30, 0), (0, 60)], Bars(page, axis, Actual));
+        Assert.Contains("Q1 Q2 Q3", Text(page));
+        Assert.DoesNotContain("Q4", Text(page));
+        Assert.DoesNotContain("South", Text(page));
+    }
+
+    [Fact, InvariantCulture]
+    public async Task ARecordCategoryKeepsItsOwnOrderThroughBothSelectionsAndRanking()
+    {
+        var doc = ReportDocument.Open(Sales().InsertGroup(new("", "Sales.Planned", "Descending", "Sales.Planned")));
+        var report = TopNPrintTests.Select(doc.InsertControl(Chart(doc, "Bar", "Sales.Planned")), "Record selection", "{Sales.Planned} < 300");
+        report = TopNPrintTests.Select(report, "Group selection", "Sum({Sales.Planned}, {Sales.Planned}) <= 100");
+        report = TopNPrintTests.Rank(report, 2, field: "Sales.Planned");
+        var page = await Print(ReportDocument.Open(report), Quarters());
+        // Q1's 200 fails group selection, Q4's 60 misses Top N. Only Q3's 400 fails record selection.
+        AssertPositiveBars(page, 200, 6, 200, 40, 80, 100);
+        Assert.Contains("Q1 Q2 Q3 Q4", Text(page));
+    }
+
+    [Fact, InvariantCulture]
+    public async Task AnEmptyGroupSelectionKeepsRecordCategoriesUntilTheRecordSelectionIsEmpty()
+    {
+        var doc = ReportDocument.Open(Sales().InsertGroup(new("", "Sales.Region", "Ascending", "Sales.Planned")));
+        var report = TopNPrintTests.Select(doc.InsertControl(Chart(doc, "Bar", "Sales.Planned")), "Group selection", "False");
+        var page = await Print(ReportDocument.Open(report), Rows());
+        Assert.Equal([(0, 160), (0, 80), (0, 150)], Bars(page, Read(page, 0, 160, 9), Planned));
+        report = TopNPrintTests.Select(report, "Record selection", "False");
+        Assert.Contains("No data to chart.", Text(await Print(ReportDocument.Open(report), Rows())));
+    }
+
+    [Theory, InvariantCulture]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnOuterGroupChartsItsFullSubtotalInVisibleOrder(bool rank)
+    {
+        var doc = ReportDocument.Open(Sales().InsertGroup(new("", "Sales.Quarter", "Descending", "Sales.Planned")));
+        doc = ReportDocument.Open(doc.InsertGroup(new("", "Sales.Region", "Ascending", "Sales.Planned")));
+        var report = doc.InsertControl(Chart(doc, "Bar", "Sales.Planned"));
+        report = TopNPrintTests.Select(report, "Record selection", "{Sales.Planned} < 150");
+        report = rank ? TopNPrintTests.Rank(report, 1, level: 1, field: "Sales.Planned")
+            : TopNPrintTests.Select(report, "Group selection", "Sum({Sales.Planned}, {Sales.Region}) > 50");
+        var page = await Print(ReportDocument.Open(report), Rows());
+        // Q1's subtotal includes South even though only its North group prints.
+        var axis = Read(page, 0, 160, 9);
+        Assert.Equal([(0, 80), (0, 160)], Bars(page, axis, Planned));
+        Assert.Contains("160.00", Text(page));
+        Assert.DoesNotContain("South", Text(page));
+        Assert.Equal(rank ? new double[] { 0 } : [], Rules(page, axis, Planned));
     }
 
     [Fact, InvariantCulture]
