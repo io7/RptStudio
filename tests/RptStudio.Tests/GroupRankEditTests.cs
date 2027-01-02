@@ -29,6 +29,67 @@ public sealed class GroupRankEditTests
         });
     }
 
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public void ACaptionAndItsSourceStayIntactWhenTheLimitChanges(bool enabled, bool wrongSlot)
+    {
+        var original = Rank(GroupCaptionTests.Described(enabled, wrongSlot), 3);
+        var doc = ReportDocument.Open(original);
+        if (!enabled || wrongSlot)
+        {
+            AssertRankRefused(original);
+            return;
+        }
+        Assert.Equal(3, Assert.Single(doc.Layout.Groups).EditableRankCount);
+        var saved = Order.SetOrder(original, "Bottom", new() { RankCount = 2 });
+        Assert.Equal(Payload(Rank(GroupCaptionTests.Described(), 2, bottom: true)), Payload(saved));
+        Assert.Equal("ledger.region", Assert.Single(ReportDocument.Open(saved).Layout.Groups).CaptionField);
+    }
+
+    // The compact caption record has a flag instead of the later field
+    // references. Neither its caption nor the Currency sum is being rewritten.
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void AStoredCurrencySumAndCompactCaptionKeepTheirDefinitions(bool unknownOption, bool wrongType)
+    {
+        TableColumn[] fields = [new("id", TableColumnType.Integer), new("region", TableColumnType.Text), new("amount", TableColumnType.Number)];
+        var table = ReportDocument.CreateFromTable("ledger", fields);
+        var design = StatisticCurrencyTests.AsCurrency(GroupCaptionTests.Described(table: table), "ledger", fields, 2);
+        byte[] Example(int n, bool bottom) => ReplaceContents(Rank(design, n, bottom), "", stored =>
+        {
+            var payload = ContentsCodec.Decode(stored);
+            var records = TslvReader.ReadAll(payload);
+            var condition = records.Single(r => r.Tag == 229);
+            int caption = condition.Data.AsSpan().IndexOf(NativeControlWriter.String("@GroupNameFormula"));
+            Assert.True(caption > 0);
+            int flag = caption + NativeControlWriter.String("@GroupNameFormula").Length + 3 + 2 + 8 + 8;
+            Assert.Equal(1, condition.Data[flag]);
+            var options = new byte[21];
+            options[0] = 1;
+            options[10] = (byte)(unknownOption ? 2 : 1);
+            var shortForm = NativeControlWriter.Frame(229, [.. condition.Data[..flag], .. options]);
+            var summary = records.Single(r => r.Tag == 127);
+            // Type in the unnamed value descriptor inside the summary.
+            int result = summary.StreamOffset + 8 + 8 + 8 + NativeControlWriter.String("").Length;
+            Assert.Equal(6 ^ 127 ^ 126 ^ 113, payload[result]);
+            payload[result] = (byte)((wrongType ? 6 : 7) ^ 127 ^ 126 ^ 113);
+            return ContentsCodec.Encode(NativeFieldPool.Splice(payload,
+                [(condition.StreamOffset, condition.StreamOffset + 8 + condition.Data.Length, shortForm)]), stored);
+        });
+        byte[] before = Example(5, false);
+        if (wrongType || unknownOption) AssertRankRefused(before);
+        else
+        {
+            var saved = Order.SetOrder(before, "Bottom", new() { RankCount = 3 });
+            Assert.Equal(Payload(Example(3, true)), Payload(saved));
+            Assert.Equal("Bottom 3", Assert.Single(ReportDocument.Open(saved).Layout.Groups).Order);
+        }
+    }
+
     private static void AssertRank(byte[] report, string direction, int count)
     {
         var layout = ReportDocument.Open(report).Layout;

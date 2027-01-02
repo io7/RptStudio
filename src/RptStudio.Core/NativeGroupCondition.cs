@@ -29,7 +29,7 @@ internal sealed record NativeGroupCondition(TslvRecord Record, string Field, byt
     internal int RankCountAt => OthersEnd;
 
     /// <summary>Null when any part of the record differs from the layout above.</summary>
-    internal static NativeGroupCondition? Read(TslvRecord record, int level, int expectedRankCount = 0)
+    internal static NativeGroupCondition? Read(TslvRecord record, int level, int expectedRankCount = 0, bool namedCaption = false)
     {
         var data = record.Data;
         int at = 0;
@@ -49,7 +49,25 @@ internal sealed record NativeGroupCondition(TslvRecord Record, string Field, byt
             Reference() is not (var order, 1, var orderSlot) || order != "@" + NativeGroupRecords.OrderName(level)) return null;
         if (Word() != ushort.MaxValue || Word() != 0 || Word() != 0) return null;
         int named = at;
-        if (Word() is not (0 or 1) || Word() != 0 || Word() != 0 || !None() || Word() != 0 || !None() || !None()) return null;
+        if (Word() is not (0 or 1) || Word() != 0 || Word() != 0) return null;
+        if (namedCaption)
+        {
+            // The rank editor has verified the generated caption and its field reference.
+            // It changes only the count, before the caption. Leave all caption options intact.
+            if (expectedRankCount <= 0 || Reference() is not ("@GroupNameFormula", 1, _)) return null;
+        }
+        else if (!None()) return null;
+        if (Word() != 0 || !None() || !None()) return null;
+        if (namedCaption && (at >= data.Length || data[at] != 1)) return null;
+        // The older caption layout ends with the enabled flag, eight reserved bytes,
+        // a set option and ten reserved bytes. There is no order formula slot.
+        if (namedCaption && data.Length - at == 21)
+        {
+            if (data.AsSpan(at + 1, 8).IndexOfAnyExcept((byte)0) >= 0 || BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(at + 9)) != 1 ||
+                data.AsSpan(at + 11).IndexOfAnyExcept((byte)0) >= 0) return null;
+            return new(record, field, pool, slot, orderSlot, null)
+                { DirectionAt = direction, OthersAt = others, OthersEnd = othersEnd, NamedAt = named };
+        }
         at += 9;
         if (Word() != 0 || Word() != 0 || !None() || Word() != 0) return null;
         int sort = at;

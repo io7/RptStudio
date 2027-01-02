@@ -11,7 +11,8 @@ public sealed class NativeRankOwnershipTests
     private static byte[] RankedGroups()
     {
         var nested = ReportDocument.Open(Report(false)).InsertGroup(new("", "ledger.id", "Ascending", "ledger.amount"));
-        var report = Script(Script(nested, "Printed", "WhilePrintingRecords; PageNumber"), "NextPage", "{@Printed} + 1");
+        var printed = ReportDocument.Open(nested).SetScript(new("", "Printed", "Crystal", "Number", "WhilePrintingRecords; PageNumber"));
+        var report = ReportDocument.Open(printed).SetScript(new("", "NextPage", "Crystal", "Number", "{@Printed} + 1"));
         // Both groups rank by the same field. Move the two appended sorts into the counted block.
         return ReplaceContents(Rank(Rank(report, 2), 3, bottom: true, level: 1), "", stored =>
         {

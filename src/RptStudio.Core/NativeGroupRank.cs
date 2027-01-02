@@ -84,7 +84,7 @@ internal sealed record NativeGroupRank(int CountOffset, int DirectionOffset)
     private static NativeGroupCondition? ReadCondition(ReportDefinitionPart part, LayoutGroup group, TslvRecord record, int count)
     {
         if (part.Payload[record.StreamOffset] != 0xf8 ||
-            NativeGroupCondition.Read(record, group.Level, count) is not
+            NativeGroupCondition.Read(record, group.Level, count, group.CaptionField != null) is not
                 { Pool: 0, Direction: 0 or 1, HasNamedGroups: false, SortFormulaSlot: null } condition ||
             condition.Field != group.Field || !PrintedSummary.PrintReads(group.Field) ||
             part.DatabaseFields.FindDeclared(group.Field) is not { NativeType: { } type } field || field.Slot != condition.Slot ||
@@ -103,7 +103,16 @@ internal sealed record NativeGroupRank(int CountOffset, int DirectionOffset)
             part.DatabaseFields.FindDeclared(name) is not { } field || field.Slot != source.Slot ||
             part.SummaryPool!.Sources.FirstOrDefault(s => s.Source == name) is not { } measure ||
             GroupSummaryFunction.All.FirstOrDefault(f => f.Name == top.Function.ToString()) is not { Argument: null } function ||
-            function.Operation != summary.Operation || !function.Takes(measure)) return false;
+            function.Operation != summary.Operation) return false;
+        // A stored Sum of a Currency field returns Currency. Validate the existing
+        // descriptor separately from the choices for inserting a new summary.
+        if (function.Operation == 0 && field.NativeType is { Type: 7, Width: 8, ByteLength: 8 } currency)
+        {
+            var sum = new NativeSummaryDefinition("", 0, 0, source, new("", 0, ushort.MaxValue));
+            var frame = NativeControlWriter.Frame(127, [.. sum.Encode(currency), 0, 1, .. NativeControlWriter.UInt16(level + 1)]);
+            return part.Payload.AsSpan(definition.StreamOffset, definition.Data.Length + 8).SequenceEqual(frame);
+        }
+        if (!function.Takes(measure)) return false;
         // Compare the complete stored definition including result type, unused
         // references and the group number. Only the existing sort will be patched.
         var expected = NativeGroupRecords.Summary(field, level, function);

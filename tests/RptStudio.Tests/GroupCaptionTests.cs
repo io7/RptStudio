@@ -19,10 +19,10 @@ public sealed class GroupCaptionTests
         new Dictionary<string, object> { ["ledger.id"] = 1, ["ledger.amount"] = 10 }
     } });
 
-    private static byte[] Described(bool enabled = true, bool wrongSlot = false, byte purpose = 9)
+    internal static byte[] Described(bool enabled = true, bool wrongSlot = false, byte purpose = 9, byte[]? table = null)
     {
         const string name = "GroupNameFormula";
-        byte[] report = Script(Report(true, "ledger.id"), name, "{ledger.region}");
+        byte[] report = Script(Report(true, "ledger.id", table), name, "{ledger.region}");
         var doc = ReportDocument.Open(report);
         int footer = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Group footer 0");
         report = doc.InsertControl(new("", footer, "Field", "Label", new(5000, 0, 2000, 240))
