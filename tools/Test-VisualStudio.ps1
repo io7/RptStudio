@@ -411,6 +411,9 @@ EndGlobal
             Test-CrossTabHandoff "$root/artifacts/invoice-handoff/cross-tab"
             . "$PSScriptRoot/Test-FormattedText.ps1"
             Test-FormattedTextHandoff "$root/artifacts/invoice-handoff/formatted-text"
+            . "$PSScriptRoot/Test-InsertGroup.ps1"
+            . "$PSScriptRoot/Test-RecordSorts.ps1"
+            Test-RecordSortHandoff "$root/tests/fixtures/meridian/BasicSyntax.rpt" "$root/artifacts/invoice-handoff/detail-sorts"
         }
         return
     }

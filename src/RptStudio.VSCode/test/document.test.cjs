@@ -453,6 +453,33 @@ test('pending directions survive a new sort and removal cannot reuse a stale id'
   const saved = await Report.open(uri);
   assert.deepEqual(saved.layout.recordSorts.keys.map(k => [k.id,k.field]), [[':s0','invoice.due_date']]);
 });
+// The same report, rows and orders as the Windows hand-over in tools/Test-RecordSorts.ps1, without the editors.
+test('VS Code reorders the detail sorts of a Visual Studio save and the rows print in each order', async t => {
+  const {CODE, NAME, ROWS, VISUAL_STUDIO, VS_CODE, printedMarks, sortKeys} = require('./record-sort-handoff.cjs');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'rptstudio-sort-'));
+  t.after(() => fs.rm(dir, {recursive:true, force:true}));
+  const uri = {fsPath:path.join(dir, 'Handoff.rpt')};
+  async function prints(bytes, marks) {
+    const printed = await run('print-report', bytes, {rows:ROWS});
+    assert.deepEqual(printed.warnings, []);
+    const page = await run('print-page', Buffer.from(printed.pdf,'base64'), 1);
+    assert.deepEqual([page.count, printedMarks(page.text)], [1, marks]);
+  }
+  let bytes = await fs.readFile(path.resolve(__dirname, '../../../tests/fixtures/meridian/BasicSyntax.rpt'));
+  await prints(bytes, 'A B C D E');
+  for (const edit of [{SetRecordSort:{Scope:'', Action:'Add', Field:CODE}}, {SetRecordSort:{Scope:'', Action:'Add', Field:NAME}},
+    {Changes:{RecordSortOrders:{':s1':'Descending'}}}])
+    bytes = await run('edit-v1', bytes, {Revision:(await run('inspect',bytes)).revision, ...edit});
+  await prints(bytes, VISUAL_STUDIO.marks);
+  await fs.writeFile(uri.fsPath, bytes);
+
+  const doc = await Report.open(uri);
+  assert.deepEqual(sortKeys(doc.layout), VISUAL_STUDIO.keys);
+  await doc.setRecordSort({action:'Up', scope:'', field:NAME, id:':s1'}, doc.epoch);
+  await doc.save(uri, true);
+  assert.deepEqual(sortKeys((await Report.open(uri)).layout), VS_CODE.keys);
+  await prints(await fs.readFile(uri.fsPath), VS_CODE.marks);
+});
 
 test('native writes reject unknown edit properties without producing a saved report', async () => {
   const bytes = await fs.readFile(sample);
