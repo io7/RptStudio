@@ -32,6 +32,19 @@ function layoutInScope(layout, scope) {
   throw new Error('The selected report could not be found.');
 }
 
+// A Top N or Bottom N edit changes a ranking that the engine reports as editable, and nothing else.
+// The engine checks the other group orders.
+function checkGroupRank(layout, {scope, group:id, order, details}) {
+  if (order !== 'Top' && order !== 'Bottom') return;
+  const group = layoutInScope(layout, scope).groups?.find(g => g.id === id);
+  if (!group || group.canSetOrder || !Number.isInteger(group.editableRankCount))
+    throw new Error('Choose a group with a Top N or Bottom N that RptStudio can change.');
+  const {rankCount, ...others} = details ?? {};
+  if (Object.keys(others).length) throw new Error('A Top N or Bottom N edit can change only the direction and the number of groups.');
+  if (!Number.isInteger(rankCount) || rankCount < 1 || rankCount > 32767)
+    throw new Error('Enter a whole number of groups from 1 to 32767.');
+}
+
 function targetSetForGroup(state, group) {
   if (group === 'groupOrders') return state.editableGroups;
   if (group === 'groupIntervals') return state.calendarGroups;
@@ -137,6 +150,7 @@ module.exports = {
   groups,
   emptyEdits,
   layoutInScope,
+  checkGroupRank,
   planEditUpdates,
   coalesceGestureSteps,
   planEditGesture,

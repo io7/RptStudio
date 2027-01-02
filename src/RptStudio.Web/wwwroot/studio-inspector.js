@@ -5,7 +5,7 @@ export function createInspector({
   previewSummaries, canvasItems, outlineItems, sectionsByObject, objectList,
   boundsOf, isDiagonal, currentText, formatCaption, drawingRefusal,
   design, post, read, setDocument, operation, renderReport, updateActions, updateSave, notify,
-  setCaption, editSubreport, openFormat, openTextObject, reportFonts, openSubreportLinks, openGroupOrder, groupOrderText
+  setCaption, editSubreport, openFormat, openTextObject, reportFonts, openSubreportLinks, openGroupOrder, groupOrderText, groupRank
 }) {
   function addGridInspector(obj, properties) {
     const values = grids.get(obj.id) ?? obj.crossTab.options;
@@ -348,8 +348,9 @@ export function createInspector({
       };
       properties.append(label, interval);
     } else if (group.interval) properties.append(element("p", "Interval · " + group.interval));
+    const canChange = group.canSetOrder || !!groupRank(group);
     if (!group.canEditOrder) {
-      properties.append(element("p", (group.canSetOrder ? "Group order: " : "Group order (read-only): ") + groupOrderText(group)));
+      properties.append(element("p", (canChange ? "Group order: " : "Group order (read-only): ") + groupOrderText(group)));
       for (const named of group.order === "Specified" ? group.orderDetails?.named ?? [] : [])
         properties.append(element("p", named.name, "group-order-name"));
     } else {
@@ -371,8 +372,8 @@ export function createInspector({
       }
       properties.append(panel);
     }
-    if (group.canSetOrder) {
-      const change = element("button", "Specified order or formula…");
+    if (canChange) {
+      const change = element("button", group.canSetOrder ? "Specified order or formula…" : "Change Top N or Bottom N…");
       change.type = "button";
       change.id = "group-order-change";
       change.disabled = state.preview;

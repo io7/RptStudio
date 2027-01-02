@@ -7,6 +7,7 @@ const {
   groups,
   emptyEdits: empty,
   layoutInScope,
+  checkGroupRank,
   planEditGesture,
   planStepApplication,
   isGestureUnchanged
@@ -244,7 +245,8 @@ class Report {
   setRecordSort(change, epoch, token) {
     return this.structuralEdit({setRecordSort:change}, epoch, token, change.scope, {scope:change.scope});
   }
-  setGroupOrder(change, epoch, token) {
+  async setGroupOrder(change, epoch, token) {
+    checkGroupRank(this.layout, change);
     return this.structuralEdit({setGroupOrder:change}, epoch, token, change.scope, {scope:change.scope, group:change.group});
   }
   // A Parameter Fields command (Create, Edit, Rename or Delete) in change.scope. The selection is
