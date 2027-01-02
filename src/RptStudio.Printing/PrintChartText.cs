@@ -31,6 +31,9 @@ internal static class PrintChartText
         foreach (var region in doc.Descendants(ns + "Chart").ToArray())
         {
             string name = (string?)region.Attribute("Name") ?? "";
+            // Only a generated empty-result copy loses the suffix. A native
+            // chart can itself have a name that ends in the same text.
+            if (PrintTextElements.IsForEmptyResult(region)) name = name[..^PrintTextElements.NoRows.Length];
             var candidates = byName[name].ToArray();
             if (candidates.Length == 0 && name.StartsWith("chart_", StringComparison.Ordinal)) candidates = byName[""].ToArray();
             var heading = region.Element(ns + "Title");

@@ -1,4 +1,8 @@
 using System.Text.Json;
+using System.Xml.Linq;
+using Majorsilence.Crystal.Model.Objects;
+using Majorsilence.Crystal.Parser;
+using Majorsilence.Crystal.Runtime;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Parser.Chunks;
 using OpenMcdf;
@@ -46,6 +50,31 @@ public sealed class ChartWarningTests
                 ..Frame(288, []), ..Frame(285, []), ..Frame(289, NativeChart.Definition(type, labels, 1, false)),
                 ..payload[(layout.StreamOffset + 8 + layout.Data.Length)..]], envelope);
         });
+    }
+
+    [Theory]
+    [InlineData(SectionType.GroupHeader)]
+    [InlineData(SectionType.Details)]
+    [InlineData(SectionType.GroupFooter)]
+    public void AnUnsupportedChartHasNoSubstituteEvenInTheEmptyReportBand(SectionType band)
+    {
+        var bytes = ChartReport(true, false);
+        var report = RptParser.Parse(new MemoryStream(bytes)).Report!;
+        var header = report.Sections.Single(s => s.Type == SectionType.ReportHeader && s.Objects.OfType<ChartObject>().Any());
+        var chart = header.Objects.OfType<ChartObject>().Single();
+        header.Objects.Remove(chart);
+        report.Sections.First(s => s.Type == band).Objects.Add(chart);
+        // The desktop tool inserts in a report header or footer. Move the parsed chart
+        // to exercise both copies that conversion makes for a repeating section.
+        var (rdl, _) = RdlCulture.Convert(() => RenderPrep.ConvertWithSubreports(report, omitConnections: true,
+            keyedDescriptions: true, rowSentinel: true));
+        var original = XDocument.Parse(rdl);
+        var ns = original.Root!.Name.Namespace;
+        var plots = original.Descendants(ns + "Chart").ToArray();
+        Assert.Single(plots, c => !PrintTextElements.IsForEmptyResult(c));
+        Assert.Single(plots, PrintTextElements.IsForEmptyResult);
+        var result = XDocument.Parse(PrintChartText.Apply(ReportDocument.Open(bytes).Layout, rdl));
+        Assert.Empty(result.Descendants(ns + "Chart"));
     }
 
     [Fact]
