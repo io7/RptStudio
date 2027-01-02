@@ -9,6 +9,8 @@ const {Report} = require('../document');
 const load = name => import(pathToFileURL(path.resolve(__dirname, '../../RptStudio.Web/wwwroot', name)).href);
 const ranked = (order = 'Top 5', editableRankCount = 5) =>
   ({id:':g0', field:'harbor.region', order, editableRankCount, canEditOrder:false, headerSection:-1});
+const plain = () =>
+  ({id:':g0', field:'harbor.region', order:'Ascending', canEditOrder:true, canSetOrder:true, rankField:'ledger.amount', headerSection:-1});
 const savedGlobals = {document:global.document, Option:global.Option};
 const settled =() => new Promise(resolve => setImmediate(resolve));
 
@@ -44,7 +46,7 @@ async function openDialog(t, group, save) {
   const dialog = page.body.children.at(-1), one = tag => page.all(dialog, tag)[0];
   const button = text => page.all(dialog, 'button').find(n => n.textContent === text);
   return Object.assign(result, {dialog, order:one('select'), count:one('input'), button,
-    message:() => page.all(dialog).find(n => n.attributes?.role === 'alert').textContent,
+    note:() => one('p').textContent, message:() => page.all(dialog).find(n => n.attributes?.role === 'alert').textContent,
     async submit() { one('form').onsubmit({preventDefault() {}}); await settled(); }});
 }
 
@@ -92,6 +94,98 @@ test('a refused ranking keeps the dialog open with the message and the new value
   dialog.count.value = '9';
   await dialog.submit();
   assert.deepEqual([dialog.dialog.open, dialog.message(), dialog.count.value], [true, 'The report changed.', '9']);
+});
+
+test('a plain group starts at Top 5, names its sum and sends its first ranking without a change', async t => {
+  const sent = [], dialog = await openDialog(t, plain(), async change => { sent.push(change); });
+  assert.deepEqual([dialog.order.value, dialog.count.value], ['Top', '5']);
+  assert.deepEqual(dialog.order.children.map(o => o.value), ['Top', 'Bottom']);
+  assert.equal(dialog.note(), 'Sum of ledger.amount ranks the groups. All other groups are left out of the report.');
+  dialog.count.value = '0';
+  await dialog.submit();
+  assert.equal(dialog.message(), 'Enter a whole number of groups from 1 to 32767.');
+  assert.deepEqual(sent, []);
+  dialog.count.value = '5';
+  await dialog.submit();
+  assert.deepEqual(sent, [{order:'Top', details:{rankCount:5}}]);
+  assert.deepEqual([dialog.dialog.open, dialog.restored], [false, 1]);
+});
+
+test('removing a ranking hides the count, ignores its text and sends no details', async t => {
+  const sent = [], dialog = await openDialog(t, {...ranked(), canRemoveRank:true}, async change => {
+    sent.push(change);
+    if (sent.length === 1) throw new Error('The report changed.');
+  });
+  const choose = order => { dialog.order.value = order; dialog.order.onchange(); };
+  const countLabel = dialog.page.all(dialog.dialog, 'label').find(n => n.children.includes(dialog.count));
+  assert.deepEqual(dialog.order.children.map(o => [o.value, o.textContent]),
+    [['Top', 'Top N'], ['Bottom', 'Bottom N'], ['Unranked', 'Remove ranking']]);
+  const kept = dialog.note();
+  dialog.count.value = '';
+  choose('Unranked');
+  assert.deepEqual([countLabel.hidden, dialog.count.disabled, dialog.note()], [true, true, 'The report prints all groups again.']);
+  choose('Bottom');
+  assert.deepEqual([countLabel.hidden, dialog.count.disabled, dialog.note()], [false, false, kept]);
+  choose('Unranked');
+  dialog.page.focused = undefined;
+  await dialog.submit();
+  // The count is hidden, so a refused removal returns to the direction.
+  assert.deepEqual([dialog.dialog.open, dialog.message(), dialog.page.focused], [true, 'The report changed.', dialog.order]);
+  await dialog.submit();
+  assert.deepEqual(sent, [{order:'Unranked'}, {order:'Unranked'}]);
+  assert.equal(dialog.dialog.open, false);
+});
+
+test('the inspector keeps the order controls of a plain group and adds the ranking command', async t => {
+  const page = makePage(t), {createInspector} = await load('studio-inspector.js'), {groupRank, groupOrderText} = await load('group-order.js');
+  const show = (group, preview = false) => {
+    const nodes = {properties:page.node('div'), 'object-picker':page.node('select')}, opened = [];
+    createInspector({
+      state:{layout:{groups:[group], sections:[]}, preview}, byId:id => nodes[id], element:(tag, text) => page.node(tag, text),
+      canvasItems:new Map(), outlineItems:new Map(), objectList:[], groupOrders:new Map(), groupIntervals:new Map(),
+      updateSave() {}, formatCaption:() => 'Format Group…', openGroupOrder:(...args) => opened.push(args), groupOrderText, groupRank
+    }).select(group);
+    const all = page.all(nodes.properties), button = text => all.find(n => n.tag === 'button' && n.textContent === text);
+    return {opened, radios:all.filter(n => n.type === 'radio').length, order:button('Specified order or formula…'), create:button('Rank groups…')};
+  };
+  const group = plain(), shown = show(group);
+  assert.equal(shown.radios, 2);
+  shown.create.onclick();
+  shown.order.onclick();
+  assert.deepEqual(shown.opened, [[group, true], [group]]);
+  assert.equal(show(group, true).create.disabled, true);
+  const unsupported = show({...group, rankField:undefined});
+  assert.deepEqual([unsupported.radios, !!unsupported.order, unsupported.create], [2, true, undefined]);
+  assert.equal(show({...ranked(), canRemoveRank:true}).create, undefined);
+});
+
+test('the document creates and removes a ranking only where the engine allows it', async () => {
+  const layout = {sections:[], subreports:[], groups:[plain(), {...plain(), id:':g1', rankField:undefined},
+    {...ranked(), id:':g2', canRemoveRank:true}, {...ranked(), id:':g3'}]};
+  const file = '/synthetic/plain.rpt';
+  const doc = new Report({fsPath:file}, file, Buffer.alloc(0), layout, '', Buffer.alloc(0), []);
+  const sent = [], written = await fs.readFile(path.resolve(__dirname, '../../../tests/fixtures/meridian/TransitTime.rpt'));
+  doc.writeEdits = async (edits, token, operation) => { sent.push(operation); return written; };
+  const create = (group, details = {rankCount:5}) => ({scope:'', group, order:'Top', details});
+  const remove = (group, more = {}) => ({scope:'', group, order:'Unranked', ...more});
+
+  await assert.rejects(doc.setGroupOrder(create(':g1'), doc.epoch), /a group that it can rank by a stored sum/);
+  for (const details of [undefined, null, {}, {rankCount:0}, {rankCount:32768}])
+    await assert.rejects(doc.setGroupOrder({...create(':g0'), details}, doc.epoch), /whole number of groups from 1 to 32767/);
+  await assert.rejects(doc.setGroupOrder(create(':g0', {rankCount:5, others:'Discard'}), doc.epoch), /only the direction and the number/);
+  for (const group of [':g0', ':g1', ':g3', ':g9'])
+    await assert.rejects(doc.setGroupOrder(remove(group), doc.epoch), /that RptStudio can remove/);
+  await assert.rejects(doc.setGroupOrder(remove(':g2', {details:{rankCount:5}}), doc.epoch), /takes no other settings/);
+  assert.deepEqual(sent, []);
+
+  // Each accepted request is one undo step. The engine has its own tests for the stored records.
+  for (const request of [create(':g0'), remove(':g2'), remove(':g2', {details:null})]) {
+    const step = await doc.setGroupOrder(request, doc.epoch);
+    assert.deepEqual(sent.at(-1), {setGroupOrder:request});
+    assert.deepEqual(step.selection, {scope:'', id:request.group});
+    await step.undo();
+    assert.equal(doc.layout, layout);
+  }
 });
 
 test('the inspector offers the ranking edit only on an editable group outside preview', async t => {

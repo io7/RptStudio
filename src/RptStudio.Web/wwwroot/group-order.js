@@ -27,27 +27,40 @@ export function groupRank(group) {
 }
 
 // The request for the engine, or undefined when the dialog still shows the stored ranking.
+// A group without a ranking has no rank, so its first ranking is always a change.
 export function groupRankChange(rank, order, text) {
+  if (order === "Unranked") return {order};
   const count = /^\d+$/.test(text.trim()) ? Number(text) : 0;
   if (count < 1 || count > MAX_RANK_COUNT) throw new Error("Enter a whole number of groups from 1 to " + MAX_RANK_COUNT + ".");
-  return order === rank.order && count === rank.count ? undefined : {order, details:{rankCount:count}};
+  return order === rank?.order && count === rank.count ? undefined : {order, details:{rankCount:count}};
 }
 
+// Changes or removes a stored ranking, or ranks a plain group by the stored sum that the engine names in rankField.
 export function showGroupRank({group, save, restoreFocus}) {
-  const rank = groupRank(group);
+  const rank = groupRank(group), start = rank ?? {order:"Top", count:5};
   const modal = parameterModal("Top N or Bottom N of the group on " + group.field, "group-rank-dialog", restoreFocus);
   const choice = parameterNode("select"), count = parameterNode("input");
   for (const order of ["Top", "Bottom"]) choice.add(new Option(order + " N", order));
-  choice.value = rank.order;
+  if (rank && group.canRemoveRank) choice.add(new Option("Remove ranking", "Unranked"));
+  choice.value = start.order;
   count.type = "number";
   count.min = "1";
   count.max = String(MAX_RANK_COUNT);
   count.step = "1";
-  count.value = String(rank.count);
+  count.value = String(start.count);
+  const countLabel = parameterLabel("Number of groups (N)", count), note = parameterNode("p", undefined, "parameter-note");
   const fields = parameterNode("div", undefined, "parameter-head");
-  fields.append(parameterLabel("Print the groups", choice), parameterLabel("Number of groups (N)", count));
-  modal.body.append(fields, parameterNode("p",
-    "The summary that ranks the groups and the setting for all other groups stay as they are.", "parameter-note"));
+  fields.append(parameterLabel("Print the groups", choice), countLabel);
+  modal.body.append(fields, note);
+  const removing = () => choice.value === "Unranked";
+  const update = () => {
+    countLabel.hidden = count.disabled = removing();
+    note.textContent = removing() ? "The report prints all groups again." :
+      rank ? "The summary that ranks the groups and the setting for all other groups stay as they are." :
+      "Sum of " + group.rankField + " ranks the groups. All other groups are left out of the report.";
+  };
+  choice.onchange = update;
+  update();
   // The dialog shows its own message, like the other orders.
   modal.form.noValidate = true;
   modal.form.onsubmit = event => {
@@ -55,7 +68,7 @@ export function showGroupRank({group, save, restoreFocus}) {
     modal.run(async () => {
       const change = groupRankChange(rank, choice.value, count.value);
       if (change) await save(change);
-    }, count);
+    }, removing() ? choice : count);
   };
   modal.open(choice);
 }

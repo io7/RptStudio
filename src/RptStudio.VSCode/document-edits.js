@@ -32,13 +32,21 @@ function layoutInScope(layout, scope) {
   throw new Error('The selected report could not be found.');
 }
 
-// A Top N or Bottom N edit changes a ranking that the engine reports as editable, and nothing else.
+// A Top N or Bottom N edit changes a ranking that the engine reports as editable, or ranks a plain group by the
+// sum that the engine names in rankField. Unranked removes a ranking that the engine reports as removable.
 // The engine checks the other group orders.
 function checkGroupRank(layout, {scope, group:id, order, details}) {
-  if (order !== 'Top' && order !== 'Bottom') return;
+  if (!['Top', 'Bottom', 'Unranked'].includes(order)) return;
   const group = layoutInScope(layout, scope).groups?.find(g => g.id === id);
-  if (!group || group.canSetOrder || !Number.isInteger(group.editableRankCount))
-    throw new Error('Choose a group with a Top N or Bottom N that RptStudio can change.');
+  const ranked = Number.isInteger(group?.editableRankCount);
+  if (order === 'Unranked') {
+    if (!ranked || group.canSetOrder || group.canRemoveRank !== true)
+      throw new Error('Choose a group with a Top N or Bottom N that RptStudio can remove.');
+    if (details != null) throw new Error('Removing a Top N or Bottom N takes no other settings.');
+    return;
+  }
+  if (!(ranked ? !group.canSetOrder : group?.rankField))
+    throw new Error('Choose a group with a Top N or Bottom N that RptStudio can change, or a group that it can rank by a stored sum.');
   const {rankCount, ...others} = details ?? {};
   if (Object.keys(others).length) throw new Error('A Top N or Bottom N edit can change only the direction and the number of groups.');
   if (!Number.isInteger(rankCount) || rankCount < 1 || rankCount > 32767)

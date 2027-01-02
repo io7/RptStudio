@@ -380,6 +380,15 @@ export function createInspector({
       change.onclick = () => openGroupOrder(group);
       properties.append(change);
     }
+    // The engine names the sum only for a plain group that it can rank.
+    if (group.rankField && !groupRank(group)) {
+      const create = element("button", "Rank groups…");
+      create.type = "button";
+      create.id = "group-rank-create";
+      create.disabled = state.preview;
+      create.onclick = () => openGroupOrder(group, true);
+      properties.append(create);
+    }
     if ((group.canAddSummary || layout.canSummarizeReport && layout.summaryFunctions.length) && editorHost?.insertSummary && !state.preview)
       addGroupSummary(properties, group);
     const header = group.headerSection >= 0 ? layout.sections[group.headerSection] : undefined;

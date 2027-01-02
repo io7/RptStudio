@@ -475,16 +475,15 @@ async function setRecordSort(change) {
 }
 
 // A pending direction is saved with the new order, which then replaces it.
-// A Top N or Bottom N has its own dialog, which keeps the group ranked.
-function openGroupOrder(group) {
-  const ranked = !!groupRank(group);
-  if (state.busy || state.preview || !group.canSetOrder && !ranked) return;
+// A Top N or Bottom N has its own dialog, which also creates the ranking of a plain group.
+function openGroupOrder(group, ranking = !!groupRank(group)) {
+  if (state.busy || state.preview || !(ranking ? groupRank(group) || group.rankField : group.canSetOrder)) return;
   const scope = byId("scope").value, revision = docs.get("")?.revision;
   const current = () => {
     if (docs.get("")?.revision !== revision || byId("scope").value !== scope || !docs.has(scope))
       throw new Error("The report changed. Close the dialog and try again.");
   };
-  (ranked ? showGroupRank : showGroupOrder)({
+  (ranking ? showGroupRank : showGroupOrder)({
     group, order:groupOrders.get(group.id) ?? group.order,
     save:async change => {
       current();
@@ -492,7 +491,8 @@ function openGroupOrder(group) {
       if (editorHost) await editorHost.setGroupOrder(payload);
       else await saveStructuralEdit({setGroupOrder:payload}, scope, group.id, undefined, current);
     },
-    restoreFocus:() => (byId("group-order-change") ?? byId("object-picker"))?.focus({preventScroll:true})
+    // A new ranking replaces the button that created it with the one that changes it.
+    restoreFocus:() => ((ranking ? byId("group-rank-create") : null) ?? byId("group-order-change") ?? byId("object-picker"))?.focus({preventScroll:true})
   });
 }
 
