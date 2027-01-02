@@ -178,7 +178,7 @@ internal sealed class NativeGroupInsertion
         r.ReadMutf8String(0, out int size) is { Length: > 0 } field && field.Contains('.') &&
         size + 4 <= r.Data.Length && r.Data[size] == 0 && r.Data[size + 3] <= 1;
 
-    private static bool ValidAreaPairs(List<TslvRecord> records, int level, int detailStart)
+    internal static bool ValidAreaPairs(List<TslvRecord> records, int level, int detailStart)
     {
         int pair = 0, section = 0, remaining = -1, groups = 0;
         bool groupCondition = false;

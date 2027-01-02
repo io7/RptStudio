@@ -7,8 +7,20 @@ public sealed partial class ReportDocument
     {
         ArgumentNullException.ThrowIfNull(change);
         var (part, layout) = WritableScope(change.Scope);
-        if (layout.Groups.FirstOrDefault(g => g.Id == change.Group) is not { CanSetOrder: true } group ||
-            !part.GroupOrderRecords.TryGetValue(group.Id, out var stored))
+        var group = layout.Groups.FirstOrDefault(g => g.Id == change.Group);
+        if (change.Order is "Top" or "Bottom")
+        {
+            if (group?.EditableRankCount == null || !part.GroupRanks.TryGetValue(group.Id, out var rank))
+                throw new ArgumentException("Choose a group with an editable Top N or Bottom N.");
+            if (change.Details is not { RankCount: int count, Named: null, Others: null, OthersName: null, Formula: null, Syntax: null }
+                || count is < 1 or > short.MaxValue)
+                throw new ArgumentException("A Top N or Bottom N takes only a count from 1 to 32767.");
+            var payload = rank.Write(part.Payload, count, change.Order == "Bottom");
+            return payload == null ? (byte[])original.Clone() : WriteContents(part, ContentsCodec.Encode(payload, part.Envelope));
+        }
+        if (change.Details?.RankCount != null)
+            throw new ArgumentException("Only a Top N or Bottom N takes a rank count.");
+        if (group is not { CanSetOrder: true } || !part.GroupOrderRecords.TryGetValue(group.Id, out var stored))
             throw new ArgumentException("Choose a report group whose order RptStudio can change.");
         if (change.Details != null && change.Order is "Ascending" or "Descending")
             throw new ArgumentException("An ascending or descending order has no named groups and no formula.");

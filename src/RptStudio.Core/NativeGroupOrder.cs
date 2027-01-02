@@ -26,6 +26,9 @@ public sealed record LayoutGroup(string Id, string Field, string Order, bool Can
     /// <summary>The group can get a formula for its order, or go back from one or from a specified order.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool CanSetOrder { get; init; }
+    /// <summary>The current N when the existing ranking can change direction or count.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public int? EditableRankCount { get; init; }
     // How the group's field can be compared, for a group that can also get a specified order.
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<string>? NamedGroupOperators { get; init; }

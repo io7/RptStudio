@@ -630,7 +630,11 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
         var parameterAuthoring = linkedParameterIds == null ? default : ParameterAuthoring(part, linkedParameterIds, report);
         var groups = NativeGroupOrder.Describe(report, part, sections, bands);
         var sorts = RecordSortList.Describe(report, part, groups);
-        part.RecordSortWriter = NativeRecordSorts.Read(part, sorts, groups);
+        if (NativeRecordSorts.ReadBlock(part, sorts, groups) is { } block)
+        {
+            part.RecordSortWriter = NativeRecordSorts.Read(part, sorts, groups, block);
+            if (linkedParameterIds != null && block.SummaryCount > 0) NativeGroupRank.Describe(part, report, groups, block);
+        }
         var runningTotalOptions = linkedParameterIds == null ? null : RunningTotalOptions.For(part, nativeTotals, describedTotals);
         LayoutRunningTotalEntry[]? runningTotalEntries = null;
         if (linkedParameterIds != null && (runningTotalOptions != null || describedTotals.Length > 0))

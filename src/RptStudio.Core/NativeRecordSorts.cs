@@ -27,7 +27,9 @@ internal sealed class NativeRecordSorts
         Fields = fields;
     }
 
-    internal static NativeRecordSorts? Read(ReportDefinitionPart part, RecordSortList? list, IReadOnlyList<LayoutGroup> groups)
+    internal readonly record struct Block(int CountOffset, int First, int DetailCount, int SummaryCount);
+
+    internal static Block? ReadBlock(ReportDefinitionPart part, RecordSortList? list, IReadOnlyList<LayoutGroup> groups)
     {
         var records = part.Records;
         if (part.HasSavedRecords || list is { Unreadable: > 0 } || records.Count(r => r.Tag == 102) != 1 ||
@@ -49,19 +51,29 @@ internal sealed class NativeRecordSorts
             records[first - 3].Tag != 108 || records[first - 2].Tag != 119 || records[first - 1].Tag != 119 ||
             groups.Count(g => g.Ranking?.Source == GroupRanking.Origin.Definition) != ranked) return null;
 
-        var keys = list?.Keys.Where(k => k.Kind == "Database").ToArray() ?? [];
-        if (keys.Length != count || keys.Any(k => !k.CanEditDirection || k.Id == null)) return null;
-        var offsets = new int[count + 1];
-        var taken = groups.Select(g => g.Field).ToHashSet(StringComparer.OrdinalIgnoreCase);
         for (int i = 0; i < count + ranked; i++)
         {
             var record = records[first + i];
             if (record.Tag != 41 || record.Schema != 0x701 || part.Payload[record.StreamOffset] != 0xf8 ||
                 record.ReadMutf8String(0, out int size) is not { Length: > 0 } name || size + 4 != record.Data.Length ||
                 record.Data[^1] > 1 || record.Data[size] != (i < count ? 0 : GroupRanking.SummarySort)) return null;
-            if (i >= count) continue;
-            var slot = BinaryPrimitives.ReadUInt16BigEndian(record.Data.AsSpan(size + 1));
-            if (name != keys[i].Field || !taken.Add(name) || part.DatabaseFields.FindDeclared(name)?.Slot != slot) return null;
+            if (record.Data[size - 1] != 0 || i < count && part.DatabaseFields.FindDeclared(name)?.Slot != record.ReadInt16BE(size + 1)) return null;
+        }
+        return new(setup.StreamOffset + 8 + area - 4, first, count, ranked);
+    }
+
+    internal static NativeRecordSorts? Read(ReportDefinitionPart part, RecordSortList? list, IReadOnlyList<LayoutGroup> groups, Block block)
+    {
+        var records = part.Records;
+        var (countOffset, first, count, _) = block;
+        var keys = list?.Keys.Where(k => k.Kind == "Database").ToArray() ?? [];
+        if (keys.Length != count || keys.Any(k => !k.CanEditDirection || k.Id == null)) return null;
+        var offsets = new int[count + 1];
+        var taken = groups.Select(g => g.Field).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < count; i++)
+        {
+            var record = records[first + i];
+            if (record.ReadMutf8String(0, out _) != keys[i].Field || !taken.Add(keys[i].Field)) return null;
             offsets[i] = record.StreamOffset;
         }
         offsets[count] = records[first + count].StreamOffset;
@@ -70,7 +82,7 @@ internal sealed class NativeRecordSorts
             f.Source.IndexOfAny(['{', '}', '\r', '\n']) < 0 && TextRecord.IsSupported(f.Source))
             .Select(f => f.Source).Order(StringComparer.OrdinalIgnoreCase).ToArray();
         if (fields.Length == 0 && count == 0) return null;
-        return new(setup.StreamOffset + 8 + area - 4, offsets, keys, fields);
+        return new(countOffset, offsets, keys, fields);
     }
 
     internal byte[] Write(ReportDefinitionPart part, RecordSortChange change)
