@@ -32,9 +32,11 @@ internal sealed class ReportDefinitionPart
     internal Dictionary<string, string> GroupConditions { get; } = [];
     // The records of the groups that can get another order, by their place in Records.
     internal Dictionary<string, (int Record, NativeGroupCondition Condition, int? SortOffset)> GroupOrderRecords { get; } = [];
+    internal Dictionary<string, NativeGroupRank> GroupRanks { get; } = [];
     public Dictionary<string, int> RecordSortOrders { get; } = [];
     public bool HasSavedRecords { get; init; }
     internal bool HasSubreportRepair { get; private init; }
+    internal bool HasPendingRepair { get; private init; }
     public Dictionary<int, ReportDefinitionPart> Children { get; } = [];
     public Dictionary<int, PictureResource> Pictures { get; } = [];
     public List<NativeFormula?> CustomFunctions { get; private init; } = [];
@@ -72,7 +74,8 @@ internal sealed class ReportDefinitionPart
 
     // Only design streams referenced by an actual placement enter the parser's working file.
     public static ReportDefinitionPart Read(Storage source, Storage projection, string scope, int depth,
-        int maxInput, ref int expanded, ref int parts, ref int schemaBudget, ref int pictureBudget, bool readDefinitions = true)
+        int maxInput, ref int expanded, ref int parts, ref int schemaBudget, ref int pictureBudget, bool readDefinitions = true,
+        bool rootRepair = false)
     {
         if (++parts > 128) throw new InvalidDataException("The report contains too many embedded designs.");
         if (!source.TryOpenStream("Contents", out var contents)) throw new InvalidDataException("The file has no Crystal Reports Contents stream.");
@@ -136,6 +139,7 @@ internal sealed class ReportDefinitionPart
         var (sectionFormats, areaPaging) = NativeConditions.SectionFormats(chunks);
         bool hasSavedRecords = source.EnumerateEntries().Any(e => e.Name.StartsWith("SavedRecordsStream", StringComparison.Ordinal));
         var part = new ReportDefinitionPart { Scope = scope, Envelope = encoded, Payload = payload, PromptManager = prompts, HasSavedRecords = hasSavedRecords, HasSubreportRepair = subreports != null,
+            HasPendingRepair = rootRepair || payload != originalPayload,
             Records = chunks, Controls = controls, OlapGrids = olap, DatabaseFields = databaseFields,
             DatabaseTypes = FormulaNulls.DatabaseTypes(schema, databaseFields), WritableSections = NativeSection.Read(payload, chunks),
             CustomFunctions = NativeFormula.Read(payload, chunks, 335), Formulas = formulas, conditionUses = NativeConditions.CountUses(chunks),
@@ -166,7 +170,8 @@ internal sealed class ReportDefinitionPart
                 childContents.ReadExactly(header);
                 if (!ContentsCodec.SupportsHeader(header)) continue;
             }
-            part.Children[index] = Read(child, projection.CreateStorage(name), scope + "/" + index, depth + 1, maxInput, ref expanded, ref parts, ref schemaBudget, ref pictureBudget, readDefinitions);
+            part.Children[index] = Read(child, projection.CreateStorage(name), scope + "/" + index, depth + 1, maxInput, ref expanded, ref parts,
+                ref schemaBudget, ref pictureBudget, readDefinitions, rootRepair || part.HasSubreportRepair);
         }
         return part;
     }

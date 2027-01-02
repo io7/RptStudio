@@ -107,6 +107,22 @@ public sealed partial class RunningTotalWarningTests
         Assert.Equal(new[] { "1 Alder 3 3 1", "1 Birch 5 8 2", "1 Cedar 2 10 1", "1 Dogwood 4 14 2", "1 Elm 6 20 3" }, Details(lines));
     }
 
+    // A definition whose change-of-field condition names a formula field is read and computed: @Doubled
+    // is 2 for the first two records and 6 for the others. The editors do not write such a definition.
+    [Theory]
+    [InlineData("Reset", "1 2 1 2 3")]
+    [InlineData("Evaluate", "1 1 2 2 2")]
+    public async Task AStoredChangeOfAFormulaFieldIsComputed(string condition, string counts)
+    {
+        RunningTotalTrigger change = new(1, Field: "@Doubled");
+        var count = condition == "Reset" ? new MadeTotal("DoubledCount", 6, "Stock.Item", AggregateFunction.Count, Reset: change)
+            : new MadeTotal("DoubledCount", 6, "Stock.Item", AggregateFunction.Count, Evaluate: change);
+        var (lines, warnings) = await Print([QtySum, count], Rows(cedarBin: "3"));
+        Assert.Empty(warnings);
+        string[] sums = ["3 3", "5 8", "2 10", "4 14", "6 20"];
+        Assert.Equal(Stock.Zip(sums, counts.Split(' ')).Select(p => $"1 {p.First.Item} {p.Second} {p.Third}"), Details(lines));
+    }
+
     // A change-of-field condition on a formula that fails on a record keeps the converter's
     // expression and warns (review of PR #137 at 42a0bb1, L-B: the mutation CF-error-silent, which
     // drops this check, survived every test). @Doubled = {Stock.Bin} * 2 fails on Cedar's text.
@@ -119,6 +135,26 @@ public sealed partial class RunningTotalWarningTests
         Assert.Equal(before, lines);
         Assert.Empty(beforeWarnings);
         Assert.Equal(new[] { "#DoubledCount: print preview cannot compute this running total from a value it cannot read or a formula that fails." }, warnings);
+    }
+
+    // A formula that reaches the formula engine's work limit on one record has no value there. A total
+    // whose condition never comes to it is computed, one that reads it warns, and the total beside it is
+    // computed in both cases. The layout alone holds the formula, so no other print pass evaluates it.
+    [Theory]
+    [InlineData("If {Stock.Qty} > 90 Then Previous({@Endless}) = 1 Else False", true)]
+    [InlineData("Previous({@Endless}) = 1", false)]
+    [InlineData("{@Endless} = 1", false)]
+    public async Task AFormulaBeyondTheWorkLimitStopsOnlyATotalThatReadsIt(string reset, bool computed)
+    {
+        var endless = new ReportFormula("Local NumberVar i := 0; While i < 1000000 Do i := i + 1; i");
+        var limit = Assert.ThrowsAny<Exception>(() => FormulaEngine.EvaluateRows([JsonSerializer.SerializeToElement(new { })],
+            new Dictionary<string, ReportFormula>(), [new("endless", endless)], PrintClock.Read(), false));
+        Assert.True(FormulaEngine.ReachedLimit(limit));
+
+        var total = new MadeTotal("Limited", 0, "Stock.Qty", AggregateFunction.Sum, Reset: new(3, Formula: new(reset)));
+        var (lines, warnings) = await Print([QtySum, total], Rows(), endless: endless);
+        Assert.Equal(computed ? [] : ["#Limited: print preview cannot compute this running total from a value it cannot read or a formula that fails."], warnings);
+        Assert.Equal(new[] { "1 Alder 3 3 3", "1 Birch 5 8 8", "1 Cedar 2 10 10", "1 Dogwood 4 14 14", "1 Elm 6 20 20" }, Details(lines));
     }
 
     // Blank text in a number column is a value no rule reads, not a null: the total over it keeps
@@ -220,7 +256,7 @@ public sealed partial class RunningTotalWarningTests
     // each record's item and quantity. The layout holds the formulas and the definitions of the
     // planned totals (all of them unless the test names some).
     private static (ReportDefinition Report, ReportLayout Layout) Make(IReadOnlyList<MadeTotal> totals, IReadOnlyList<MadeTotal>? planned = null,
-        string bin = "Number")
+        string bin = "Number", ReportFormula? endless = null)
     {
         byte[] blank = ReportDocument.CreateBlank();
         using var input = new MemoryStream(blank, writable: false);
@@ -250,13 +286,15 @@ public sealed partial class RunningTotalWarningTests
             ["stock.item"] = 7, ["item"] = 7, ["stock.qty"] = 1, ["qty"] = 1,
             ["stock.bin"] = bin == "Currency" ? 2 : 1, ["bin"] = bin == "Currency" ? 2 : 1
         };
+        var formulas = new Dictionary<string, ReportFormula>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Broken"] = new("{Stock.Qty} +"),
+            ["Doubled"] = new("{Stock.Bin} * 2")
+        };
+        if (endless != null) formulas.Add("Endless", endless);
         var layout = ReportDocument.Open(blank).Layout with
         {
-            Formulas = new Dictionary<string, ReportFormula>(StringComparer.OrdinalIgnoreCase)
-            {
-                ["Broken"] = new("{Stock.Qty} +"),
-                ["Doubled"] = new("{Stock.Bin} * 2")
-            },
+            Formulas = formulas,
             Inputs = new FormulaInputs(report, new FormulaNulls(types, report.ConvertDatabaseNulls)),
             RunningTotalDefinitions = (planned ?? totals).Select(t => new NativeRunningTotal(t.Name, t.Operation, 0, t.Summarized, t.Secondary,
                 t.Reset ?? new(0), t.Evaluate ?? new(0))).ToArray()
@@ -294,9 +332,9 @@ public sealed partial class RunningTotalWarningTests
 
     // The print of the report in en-US, its lines and warnings.
     private static async Task<(string[] Lines, IReadOnlyList<string> Warnings)> Print(IReadOnlyList<MadeTotal> totals, JsonObject rows,
-        IReadOnlyList<MadeTotal>? planned = null, string bin = "Number")
+        IReadOnlyList<MadeTotal>? planned = null, string bin = "Number", ReportFormula? endless = null)
     {
-        var (report, layout) = Make(totals, planned, bin);
+        var (report, layout) = Make(totals, planned, bin, endless);
         var previous = CultureInfo.CurrentCulture;
         CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("en-US");
         try

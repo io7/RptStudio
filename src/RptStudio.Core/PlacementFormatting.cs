@@ -42,8 +42,7 @@ public sealed partial class ReportDocument
                 unprinted = "in a subreport";
             else if (scope.Sections.FirstOrDefault(s => s.Objects.Any(o => o.FormatIndex == target.Index))?.Name is not ("Report header" or "Report footer"))
                 unprinted = "in this section";
-            else if (!string.IsNullOrWhiteSpace(scope.GroupSelectionFormula) ||
-                scope.Groups.Any(g => g.Order.StartsWith("Top ", StringComparison.Ordinal) || g.Order.StartsWith("Bottom ", StringComparison.Ordinal)))
+            else if (scope.Groups.Count == 0 && !string.IsNullOrWhiteSpace(scope.GroupSelectionFormula))
                 unprinted = "with a group selection";
             return new(sheet.Name, ChartExpertRows(owner, owner.Controls[target.Index],
                 chart.Select(p => p with { Tab = p.Key is "ChartFamily" or "ChartSubtype" ? "Type" : "Text" }), target.Scope.Length == 0, unprinted).ToArray());

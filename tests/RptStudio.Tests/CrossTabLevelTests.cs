@@ -149,6 +149,47 @@ public sealed class CrossTabLevelTests
     }
 
     [Fact]
+    public async Task IntegerQuantitiesKeepTheirDatabaseSlotAndProduceNumericTotals()
+    {
+        var blank = ReportDocument.Open(ReportDocument.CreateFromTable("Stock", [
+            new("Depot", TableColumnType.Text), new("Bin", TableColumnType.Text),
+            new("Pieces", TableColumnType.Integer), new("Weight", TableColumnType.Number)]));
+        Assert.Equal(["Stock.Weight", "Stock.Pieces"], blank.Layout.CrossTabFields!.Numbers);
+        var inserted = blank.InsertCrossTab(new("", Header(blank), "", 0, 0, ["Stock.Depot"], ["Stock.Bin"], "Stock.Pieces"));
+        var doc = ReportDocument.Open(inserted);
+        var grid = Grid(doc).CrossTab!;
+        Assert.Null(grid.SummaryError);
+        Assert.Equal("Sum of Stock.Pieces", Assert.Single(grid.Measures).Label);
+        Assert.Equal(inserted, doc.SaveDesign(new()));
+
+        // The summary body is shared with a group sum. Only the owner follows it in tag 127.
+        var entry = Assert.Single(TslvReader.ReadAll(Design(doc)), r => r.Tag == 127);
+        var group = NativeGroupRecords.Summary(new("Stock.Pieces", 2) { NativeType = new(4, 4, 4) }, 0, GroupSummaryFunction.Sum);
+        Assert.Equal(Assert.Single(TslvReader.ReadAll(group)).Data[..^4], entry.Data[..^4]);
+
+        var data = JsonSerializer.Deserialize<JsonElement>("""
+            [{"Depot":"East","Bin":"A","Pieces":8,"Weight":50},
+             {"Depot":"East","Bin":"A","Pieces":-3,"Weight":60},
+             {"Depot":"East","Bin":"B","Pieces":4,"Weight":70},
+             {"Depot":"West","Bin":"A","Pieces":6,"Weight":80}]
+            """);
+        Assert.Equal(["Stock.Depot | A | B | Total", "East | 5.00 | 4.00 | 9.00", "West | 6.00 | 0.00 | 6.00",
+            "Total | 11.00 | 4.00 | 15.00"], Preview(doc, data));
+        var printed = await PrintedReport.RenderAsync(inserted, data);
+        Assert.Empty(printed.Warnings);
+        Assert.Equal(["A B Total", "East 5.00 4.00 9.00", "West 6.00 0.00 6.00", "Total 11.00 4.00 15.00"],
+            Lines(printed.Pdf, 1));
+
+        var counted = Change(doc, ("SummarizedField", "Stock.Bin"), ("SummaryCalculation", "Count"));
+        var average = Change(counted, ("SummarizedField", "Stock.Pieces"), ("SummaryCalculation", "Average"));
+        Assert.Equal("Total | 3.67 | 4.00 | 3.75", Preview(average, data)[^1]);
+        var printAverage = await PrintedReport.RenderAsync(average.SaveDesign(new()), data);
+        Assert.Empty(printAverage.Warnings);
+        Assert.Equal("Total 3.67 4.00 3.75", Lines(printAverage.Pdf, 1)[^1]);
+        Assert.Equal(Design(doc), Design(Change(average, ("SummaryCalculation", "Sum"))));
+    }
+
+    [Fact]
     public async Task ThePdfPrintsTheSameNumbersAndKeepsEachYearOnOneSheet()
     {
         var doc = Insert();
@@ -213,19 +254,30 @@ public sealed class CrossTabLevelTests
         Assert.Equal(Design(paired), Design(Change(restored, ("SummaryCalculation", "SumAndColumnPercentage"))));
     }
 
-    [Fact]
-    public void RebindingACustomizedPairPreservesEveryFormatAndTheOtherGrid()
+    private static ReportDocument SalesPair(TableColumnType type)
     {
-        var blank = ReportDocument.Open(ReportDocument.CreateFromTable("Sales", [..Columns, new("Net", TableColumnType.Number)]));
+        var other = type == TableColumnType.Number ? TableColumnType.Integer : TableColumnType.Number;
+        var blank = ReportDocument.Open(ReportDocument.CreateFromTable("Sales", [
+            new("Region", TableColumnType.Text), new("City", TableColumnType.Text), new("Quarter", TableColumnType.Text),
+            new("Amount", type), new("Net", type), new("Other", other)]));
         var initial = ReportDocument.Open(blank.InsertCrossTab(new("", Header(blank), "First", 0, 0,
             ["Sales.Region", "Sales.City"], ["Sales.Quarter"], "Sales.Amount")));
-        var pair = Change(initial, ("SummaryCalculation", "SumAndColumnPercentage"));
+        return Change(initial, ("SummaryCalculation", "SumAndColumnPercentage"));
+    }
+
+    [Theory]
+    [InlineData(TableColumnType.Number)]
+    [InlineData(TableColumnType.Integer)]
+    public void RebindingACustomizedPairPreservesEveryFormatAndTheOtherGrid(TableColumnType type)
+    {
+        var pair = SalesPair(type);
         var two = ReportDocument.Open(pair.InsertCrossTab(new("", Header(pair), "Second", 0, 5000,
             ["Sales.Region"], ["Sales.Quarter"], "Sales.Amount")));
         var first = Named(two, "First");
-        var cell = two.Layout.Sections.SelectMany(s => s.Objects).First(o => o.GridId == first.Id &&
-            o.Binding == "Percentage of Sum of Sales.Amount");
-        var custom = two.SetObjectFormat(new(new("", cell.FormatIndex!.Value) { FormatDialog = true }, [new("DecimalPlaces", "1")]));
+        var grid = first.CrossTab!;
+        var total = grid.CellLayouts.Single(c => c.RowLevel == 0 && c.ColumnLevel == 0);
+        int index = grid.SummaryCell(total, 1).FormatIndex!.Value;
+        var custom = two.SetObjectFormat(new(new("", index) { FormatDialog = true }, [new("DecimalPlaces", "1")]));
         var doc = ReportDocument.Open(custom);
         var target = new FormatTarget("", first.FormatIndex!.Value) { CrossTabExpert = true };
         var properties = doc.InspectFormat(target).Properties;
@@ -233,14 +285,45 @@ public sealed class CrossTabLevelTests
         var source = Assert.Single(properties, p => p.Key == "SummarizedField");
         Assert.Equal(["Sales.Amount", "Sales.Net"], source.Choices!.Select(c => c.Value));
         Assert.Equal(custom, doc.SetObjectFormat(new(target, [new("SummarizedField", "Sales.Amount")])));
-        Assert.Throws<ArgumentException>(() => doc.SetObjectFormat(new(target, [new("SummarizedField", "Sales.Year")])));
+        Assert.Throws<ArgumentException>(() => doc.SetObjectFormat(new(target, [new("SummarizedField", "Sales.Other")])));
         var saved = doc.SetObjectFormat(new(target, [new("SummarizedField", "Sales.Net"), new("ShowGrid", "false")]));
         var edited = ReportDocument.Open(saved);
-        Assert.False(Named(edited, "First").CrossTab!.Options.ShowGrid);
-        Assert.All(Named(edited, "First").CrossTab!.Measures, m => Assert.Equal("Sales.Net", m.Field));
+        var rebound = Named(edited, "First").CrossTab!;
+        Assert.False(rebound.Options.ShowGrid);
+        Assert.Null(rebound.SummaryError);
+        Assert.All(rebound.Measures, m => Assert.Equal("Sales.Net", m.Field));
+        Assert.Equal(1, rebound.SummaryNumber(rebound.CellLayouts.Single(c => c.RowLevel == 0 && c.ColumnLevel == 0), 1)!.Decimals);
         Assert.Equal("Sales.Amount", Assert.Single(Named(edited, "Second").CrossTab!.Measures).Field);
+        // Both summaries refer to Net's database slot. The Sum has a Number result even for an Int32 source.
+        var entries = TslvReader.ReadAll(NativeReportFixture.Payload(saved)).Where(r => r.Tag == 127).ToArray();
+        var sum = new NativeSummaryDefinition("", 0, 0, new("Sales.Net", 0, 4), new("", 0, ushort.MaxValue));
+        Assert.Equal(sum.Encode(new(6, 8, 8)), entries[0].Data[..^4]);
+        Assert.Equal((sum with { ColumnPercentage = true }).Encode(new(7, 8, 8)), entries[1].Data[..^4]);
         var back = edited.SetObjectFormat(new(target, [new("SummarizedField", "Sales.Amount"), new("ShowGrid", "true")]));
         Assert.Equal(NativeReportFixture.Payload(custom), NativeReportFixture.Payload(back));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnIntegerPairWithAnUnexpectedResultTypeCannotBeRebound(bool percentage)
+    {
+        var pair = SalesPair(TableColumnType.Integer);
+        var invalid = NativeReportFixture.ReplaceContents(pair.SaveDesign(new()), "", stored =>
+        {
+            var payload = ContentsCodec.Decode(stored);
+            var entry = TslvReader.ReadAll(payload).Where(r => r.Tag == 127).ElementAt(percentage ? 1 : 0);
+            Assert.True(NativeDatabaseFields.Nested(entry.Data, 126, out var body));
+            var summary = NativeSummaryDefinition.Read(body)!;
+            var replacement = summary.Encode(percentage ? new(6, 8, 8) : new(4, 4, 4));
+            Assert.Equal(entry.Data.Length - 4, replacement.Length);
+            replacement.CopyTo(payload, entry.StreamOffset + 8);
+            return ContentsCodec.Encode(payload, stored);
+        });
+        var doc = ReportDocument.Open(invalid);
+        var target = Expert(doc);
+        Assert.DoesNotContain(doc.InspectFormat(target).Properties, p => p.Key == "SummarizedField");
+        Assert.Throws<ArgumentException>(() => doc.SetObjectFormat(new(target, [new("SummarizedField", "Sales.Net")])));
     }
 
     // The numeric result and six-byte suffix of a stored column percentage. Keep the original cell formats.

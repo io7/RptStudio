@@ -1,4 +1,5 @@
 using System.Data;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using System.Xml.Linq;
@@ -15,6 +16,25 @@ namespace RptStudio.Printing;
 
 internal static class PrintSubreportParameters
 {
+    // Reuse the pinned converter's binding rules, including named, inherited and formula links.
+    [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "SubreportParameterBindings")]
+    internal static extern List<(string ChildParam, string ParentExpr)> Bindings(RdlConverter? converter, SubreportObject sub, ReportDefinition report);
+
+    // The converter infers a parent source from a Pm- name. A verified placement link table
+    // takes precedence for link-created parameters. An explicit preview answer still wins.
+    internal static void RespectRemovedLinks(ReportDefinition report, ReportLayout layout)
+    {
+        if (layout.Subreports.Count == 0) return;
+        foreach (var (placement, child, design) in PrintReportFooterBreaks.Placements(report, layout, includeOnDemand: true))
+        {
+            if (design?.LinkTable is { } links)
+                foreach (string name in links.UnlinkedParameters)
+                    if (!placement.Links.ContainsKey(name)) placement.ParameterValueOverrides.TryAdd(name, null);
+            if (layout.Subreports.FirstOrDefault(s => s.Id == design?.SubreportId) is { } embedded)
+                RespectRemovedLinks(child, embedded.Layout);
+        }
+    }
+
     // SP40 AccSub prints the empty parent detail once. Its absent database
     // key supplies no linked child, even when the child has a visible border.
     // Leave the normal row and its parameter alone, including real zero keys.
@@ -241,16 +261,20 @@ internal static class PrintSubreportParameters
         }
     }
 
+    // Only a verified placement table can rule out an implicit Pm- link.
+    internal static bool IsParentLink(SubreportObject placement, string name, IReadOnlyList<string>? unlinked) =>
+        placement.Links.ContainsKey(name) || name.StartsWith("Pm-", StringComparison.OrdinalIgnoreCase) &&
+        unlinked?.Contains(name, StringComparer.OrdinalIgnoreCase) != true;
+
     // A drill-down is rendered as a root report. An unanswered parameter there
     // normally bypasses the entire filter, including its parent comparison.
     internal static bool HasDrillSelectionValues(SubreportObject placement, ReportLayout layout,
-        IReadOnlyDictionary<string, object?> values, bool savedSelection)
+        IReadOnlyDictionary<string, object?> values, bool savedSelection, IReadOnlyList<string>? unlinked)
     {
         var fields = placement.Report!.Fields.OfType<ParameterField>().ToDictionary(p => p.Name, StringComparer.OrdinalIgnoreCase);
         if (fields.Count == 0) return true;
         bool Answered(string name) => values.GetValueOrDefault(name) != null ||
-            (!placement.Links.ContainsKey(name) && !name.StartsWith("Pm-", StringComparison.OrdinalIgnoreCase) &&
-             !string.IsNullOrEmpty(fields[name].DefaultValue));
+            (!IsParentLink(placement, name, unlinked) && !string.IsNullOrEmpty(fields[name].DefaultValue));
 
         // Follow named formulas once. A guarded optional value can legitimately
         // be absent, so inspect the same reachable branches as the print pass.
@@ -265,7 +289,7 @@ internal static class PrintSubreportParameters
             // Folding "Not HasValue(key) Or ..." can erase the parent comparison.
             // A missing parent key still selects no rows, even inside a named formula.
             if (source.Contains("HasValue", StringComparison.OrdinalIgnoreCase) &&
-                SelectionLinks(placement, source).Any(p => !Answered(p.Name))) return false;
+                SelectionLinks(placement, source, unlinked).Any(p => !Answered(p.Name))) return false;
             var folded = PrintParameters.FoldOptional(source, fields, Answered);
             foreach (var token in CrystalExpressions.Parse(folded).Tokens)
             {
@@ -284,26 +308,24 @@ internal static class PrintSubreportParameters
         return true;
     }
 
-    internal static IEnumerable<ParameterField> SelectionLinks(SubreportObject placement, string? selection = null)
+    private static IEnumerable<ParameterField> SelectionLinks(SubreportObject placement, string? selection,
+        IReadOnlyList<string>? unlinked)
     {
         if (placement.Report is not { } child) yield break;
-        selection ??= child.RecordSelectionFormula;
         if (selection == null || !selection.Contains("{?", StringComparison.Ordinal)) yield break;
         var references = CrystalExpressions.Parse(selection).Tokens
             .Where(t => t.Terminal.Name == CrystalFormulaGrammar.FieldRefTerm && t.Text.StartsWith("{?", StringComparison.Ordinal))
             .Select(t => t.Text[2..^1]).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var field in child.Fields.OfType<ParameterField>())
-            if (references.Contains(field.Name) && (placement.Links.ContainsKey(field.Name) ||
-                field.Name.StartsWith("Pm-", StringComparison.OrdinalIgnoreCase)))
+            if (references.Contains(field.Name) && IsParentLink(placement, field.Name, unlinked))
                 yield return field;
     }
 
     // The converter normally treats an unanswered prompt as permission to skip
     // the whole record filter. A linked selection needs its parent key even on
     // the empty-record pass, and another prompt cannot waive that comparison.
-    internal static string RequireParentKeys(SubreportObject placement, string rdl)
+    internal static string RequireParentKeys(string[] keys, string rdl)
     {
-        var keys = SelectionLinks(placement).Select(p => $"IsNothing(Parameters!{RdlConverter.ParameterRdlName(p)}.Value)").ToArray();
         if (keys.Length == 0) return rdl;
         var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
         XNamespace ns = doc.Root!.Name.Namespace;
@@ -337,9 +359,9 @@ internal static class PrintSubreportParameters
 
     // The converter lets every row through when a selection parameter is unanswered.
     // Follow the emitted bindings through nested placements, including same-name inheritance.
-    internal static IEnumerable<(string Stem, SubreportObject Placement, Func<ParameterField, string?> MissingValue)> DataPlacements(ReportDefinition report, string mainRdl,
+    internal static IEnumerable<(string Stem, SubreportObject Placement, Func<ParameterField, string?> MissingValue, string[] ParentKeys)> DataPlacements(ReportDefinition report, string mainRdl,
         IReadOnlyDictionary<string, string> childRdls, IReadOnlyDictionary<string, DataTable> data, SubreportCompanions? companions,
-        System.Collections.IDictionary? rootValues)
+        System.Collections.IDictionary? rootValues, Func<ReportDefinition, ReportLayout?> layout)
     {
         string? MissingRootValue(ParameterField field)
         {
@@ -349,13 +371,12 @@ internal static class PrintSubreportParameters
         }
         return Visit(report, mainRdl, "Report", MissingRootValue);
 
-        IEnumerable<(string Stem, SubreportObject Placement, Func<ParameterField, string?> MissingValue)> Visit(ReportDefinition parent, string parentRdl, string parentStem,
+        IEnumerable<(string Stem, SubreportObject Placement, Func<ParameterField, string?> MissingValue, string[] ParentKeys)> Visit(ReportDefinition parent, string parentRdl, string parentStem,
             Func<ParameterField, string?> missingParentValue)
         {
             XDocument? document = null;
-            foreach (var sub in parent.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>())
+            foreach (var (sub, child, design) in PrintReportFooterBreaks.Placements(parent, layout(parent)))
             {
-                if (sub.OnDemand || sub.Report is not { } child) continue;
                 string stem = RdlConverter.SubreportRdlName(parentStem + "_", sub.SubreportName);
                 if (!childRdls.TryGetValue(stem, out var childRdl)) continue;
 
@@ -390,7 +411,9 @@ internal static class PrintSubreportParameters
                                 fields.TryGetValue(token.Text[2..^1], out var field) && MissingValue(field) is { } remedy)
                                 throw new ArgumentException(Needs(field.Name, companions?.PlacementName(stem) ?? sub.SubreportName, remedy));
                     }
-                    yield return (stem, sub, MissingValue);
+                    var keys = SelectionLinks(sub, child.RecordSelectionFormula, design?.LinkTable?.UnlinkedParameters)
+                        .Select(p => $"IsNothing(Parameters!{RdlConverter.ParameterRdlName(p)}.Value)").ToArray();
+                    yield return (stem, sub, MissingValue, keys);
                 }
                 foreach (var nested in Visit(child, childRdl, stem, MissingValue))
                     yield return nested;

@@ -1,4 +1,6 @@
 using System.Buffers.Binary;
+using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Model.Fields;
 using Majorsilence.Crystal.Parser.Chunks;
 
 namespace RptStudio.Core;
@@ -17,6 +19,8 @@ public sealed record SummarySource(string Source, bool Numeric)
 {
     /// <summary>Whether a group can show its first and last value: a text, date or date-time field.</summary>
     public bool TextOrDate { get; init; }
+    internal NativeSummaryDefinition.Reference? Formula { get; init; }
+    public bool RankedOnly => Formula != null;
 }
 
 public sealed record GroupSummaryFunction(string Name, string Label, bool NumericOnly, string? Argument = null)
@@ -28,7 +32,8 @@ public sealed record GroupSummaryFunction(string Name, string Label, bool Numeri
     public bool CanBePercentage { get; init; }
     /// <summary>Whether it also takes a text, date or date-time field.</summary>
     public bool TextAndDates { get; init; }
-    internal bool Takes(SummarySource source) => source.Numeric || !NumericOnly || TextAndDates && source.TextOrDate;
+    public bool Ranked => Operation is >= 13 and <= 18;
+    internal bool Takes(SummarySource source) => source.RankedOnly ? Ranked : source.Numeric || !NumericOnly || TextAndDates && source.TextOrDate;
 
     internal static readonly GroupSummaryFunction Sum = new("Sum", "Sum", true) { CanBePercentage = true };
     internal static readonly GroupSummaryFunction[] All = [
@@ -74,7 +79,7 @@ internal sealed class NativeGroupSummary(int countOffset, int appendOffset, Tslv
     internal GroupSummaryFunction[] Functions { get; } = GroupSummaryFunction.All
         .Where(f => sources.Any(f.Takes)).ToArray();
 
-    internal static NativeGroupSummary? Read(ReportDefinitionPart part)
+    internal static NativeGroupSummary? Read(ReportDefinitionPart part, ReportDefinition report)
     {
         var records = part.Records;
         int at = records.FindIndex(r => r.Tag == 111);
@@ -98,8 +103,24 @@ internal sealed class NativeGroupSummary(int countOffset, int appendOffset, Tslv
         var sources = part.DatabaseFields.Declared.Where(f => f.Source.IndexOfAny(['{', '}', '\r', '\n']) < 0)
             .Select(f => new SummarySource(f.Source, f.NativeType is { Type: 4, Width: 4, ByteLength: 4 } or { Type: 6, Width: 8, ByteLength: 8 })
                 { TextOrDate = f.NativeType is { IsTextOrDate: true } })
-            .OrderBy(f => f.Source, StringComparer.OrdinalIgnoreCase).ToArray();
+            .OrderBy(f => f.Source, StringComparer.OrdinalIgnoreCase)
+            .Concat(FormulaSources()).ToArray();
         return sources.Length == 0 ? null : new(manager.StreamOffset + 24, records[end].StreamOffset, definitions, sources);
+
+        IEnumerable<SummarySource> FormulaSources()
+        {
+            // Use the same record-time Number formulas as group keys, with the local field-manager slot.
+            // Print also needs the name to identify just one formula after punctuation becomes underscores.
+            if (Word(4) == 0 || records.GetRange(end, managerEnd - end).Any(r => r.Tag == 119)) return [];
+            var fields = part.GroupInsertion?.FormulaFields ??
+                NativeGroupInsertion.FormulaGroups(part, report, at + 1 + Word(2), Word(4));
+            var names = report.Fields.OfType<FormulaField>().ToLookup(f => NativeCrossTabLayout.PrintName(f.Name.TrimStart('@')),
+                StringComparer.OrdinalIgnoreCase);
+            return fields.Where(f => PrintedSummary.PrintReads(f.Source) && TextRecord.IsSupported(f.Source) &&
+                    names[NativeCrossTabLayout.PrintName(f.Source[1..])].Count() == 1)
+                .OrderBy(f => f.Source, StringComparer.OrdinalIgnoreCase)
+                .Select(f => new SummarySource(f.Source, true) { Formula = new(f.Source, f.Pool, f.Slot) });
+        }
     }
 
     internal bool CanPlace(NativeSection section) => appendOffset < section.Header;
@@ -112,14 +133,14 @@ internal sealed class NativeGroupSummary(int countOffset, int appendOffset, Tslv
         if (function == null && CrossTabCalculation.TwoFieldName(request.Function) is { } missing)
             throw new ArgumentException($"RptStudio cannot add {missing} to a group or report footer: no report saved by Crystal has one placed there. Use a running total instead.");
         var source = Sources.SingleOrDefault(s => s.Source == request.Field);
-        if (function is { TextAndDates: true } && source != null && !function.Takes(source))
+        if (function is { TextAndDates: true } && source is { RankedOnly: false } && !function.Takes(source))
             throw new ArgumentException($"RptStudio adds a {function.Name.ToLowerInvariant()} only for a number, text, date or date-time field: no report saved by Crystal shows how a group stores one of {source.Source}'s type.");
         if (function == null || source == null || !function.Takes(source))
             throw new ArgumentException("Choose a supported summary function and a compatible report field.");
         if (shareOf != null && !function.CanBePercentage)
             throw new ArgumentException($"RptStudio adds a percentage only of a sum: no report saved by Crystal shows how a percentage of the {function.Label.ToLowerInvariant()} is stored.");
         var weight = Sources.SingleOrDefault(s => s.Source == request.SecondaryField);
-        if (function.Argument == "Weight" ? weight is not { Numeric: true } : request.SecondaryField != null)
+        if (function.Argument == "Weight" ? weight is not { Numeric: true, RankedOnly: false } : request.SecondaryField != null)
             throw new ArgumentException(function.Argument == "Weight" ? "Choose a number field for the weight." : "Only a weighted average takes a second field.");
         if (shareOf != null || weight != null || !source.Numeric && function.TextAndDates)
             foreach (string used in new[] { source, weight }.OfType<SummarySource>().Select(s => s.Source))
@@ -134,12 +155,18 @@ internal sealed class NativeGroupSummary(int countOffset, int appendOffset, Tslv
                     throw new ArgumentException($"RptStudio cannot calculate this {kind}: {used} and the column {twin} print under the same name.");
             }
         int parameter = function.Check(request.Parameter);
-        var measure = part.DatabaseFields.Resolve(source.Source);
         var added = new List<byte[]>();
-        // Crystal stores the total that a percentage divides by as a summary of its own, before the percentage.
-        if (shareOf is int divisor) Slot(NativeGroupRecords.Summary(measure, divisor - 1, function));
-        int slot = Slot(NativeGroupRecords.Summary(measure, group.Level, function, parameter, shareOf,
-            weight == null ? null : part.DatabaseFields.Resolve(weight.Source)));
+        int slot;
+        if (source.Formula is { } formula)
+            slot = Slot(NativeGroupRecords.Summary(formula, group.Level, function, parameter));
+        else
+        {
+            var measure = part.DatabaseFields.Resolve(source.Source);
+            // Crystal stores the total that a percentage divides by as a summary of its own, before the percentage.
+            if (shareOf is int divisor) Slot(NativeGroupRecords.Summary(measure, divisor - 1, function));
+            slot = Slot(NativeGroupRecords.Summary(measure, group.Level, function, parameter, shareOf,
+                weight == null ? null : part.DatabaseFields.Resolve(weight.Source)));
+        }
         var footer = layout.Sections[group.FooterSection];
         var section = part.WritableSections[footer.FileIndex];
         var objects = footer.Objects.Where(o => o.GridId == null).ToArray();

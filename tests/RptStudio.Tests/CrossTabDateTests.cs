@@ -71,6 +71,28 @@ public sealed class CrossTabDateTests
             Assert.Equal(string.Join(" ", table.Rows[i]), lines[1 + i * 2]);
     }
 
+    // CurrentFieldValue of a date heading is a date, for a date formula in the rows and a date field in the columns.
+    [Theory]
+    [InlineData("Row #1 Name")]
+    [InlineData("Column #1 Name")]
+    public async Task AFormulaAlignsDateHeadingsByTheirDate(string heading)
+    {
+        var doc = ReportDocument.Open(ByDueDate(0));
+        int index = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.GridId != null && o.Text == heading).FormatIndex!.Value;
+        async Task<UglyToad.PdfPig.Content.Word[]> Words(string condition)
+        {
+            var printed = await PrintedReport.RenderAsync(doc.SetObjectFormat(new(new("", index),
+                [new("Alignment", "1", $"If {condition} Then crRightAligned Else DefaultAttribute", "Crystal")])), Data());
+            Assert.Empty(printed.Warnings);
+            using var pdf = UglyToad.PdfPig.PdfDocument.Open(printed.Pdf);
+            return pdf.GetPage(1).GetWords().OrderByDescending(w => Math.Round(w.Letters[0].StartBaseLine.Y)).ThenBy(w => w.BoundingBox.Left).ToArray();
+        }
+        var left = await Words("1 = 2");
+        var words = await Words("CurrentFieldValue >= CDate(2026, 3, 1)");
+        Assert.Equal(left.Select(w => w.Text), words.Select(w => w.Text));
+        Assert.Equal([Label(3, 3), Label(3, 17)], words.Where((w, i) => w.BoundingBox.Left > left[i].BoundingBox.Left + 0.5).Select(w => w.Text));
+    }
+
     [Fact]
     public void IgnoreANameThatDisagreesWithItsDatabaseSlot()
     {

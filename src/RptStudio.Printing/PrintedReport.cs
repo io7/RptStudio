@@ -93,6 +93,7 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         // The opening of a subreport with a parameter asks which formula values a record gives.
         var originals = calculate || hasFormatRules || hasReadTime || PrintData.Descendants(parsed.Report).Any(s => s.Report!.Fields.OfType<ParameterField>().Any()) ? new Dictionary<DataRow, JsonElement>() : null;
         var overrides = PrintData.Read(data, parsed.Report, originals, pictures);
+        PrintSubreportParameters.RespectRemovedLinks(parsed.Report, layout);
         // A database or the saved rows supply every column they have. Only a caller can leave one out.
         string[] missing = refreshed == null ? PrintMissingColumns.Warnings(parsed.Report, layout, overrides, declaredColumns, applySavedSelection).ToArray() : [];
         missing = [.. missing, .. PrintMissingColumns.WithoutTable(parsed.Report, layout, overrides, applySavedSelection)];

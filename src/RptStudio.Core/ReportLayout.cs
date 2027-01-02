@@ -612,7 +612,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             return band;
         }).ToArray();
         part.GroupInsertion = NativeGroupInsertion.Read(part, report, sections, nativeTotals);
-        part.SummaryPool = report.Groups.Count > 0 ? NativeGroupSummary.Read(part) : null;
+        part.SummaryPool = report.Groups.Count > 0 ? NativeGroupSummary.Read(part, report) : null;
         part.ReportSummaryFooter = sections.Select((section, i) => (section, i))
             .Where(p => p.section.Type == SectionType.ReportFooter &&
                 part.WritableSections.TryGetValue(bands[p.i].FileIndex, out var written) && part.SummaryPool?.CanPlace(written) == true)
@@ -630,7 +630,11 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
         var parameterAuthoring = linkedParameterIds == null ? default : ParameterAuthoring(part, linkedParameterIds, report);
         var groups = NativeGroupOrder.Describe(report, part, sections, bands);
         var sorts = RecordSortList.Describe(report, part, groups);
-        part.RecordSortWriter = NativeRecordSorts.Read(part, sorts, groups);
+        if (NativeRecordSorts.ReadBlock(part, sorts, groups) is { } block)
+        {
+            part.RecordSortWriter = NativeRecordSorts.Read(part, sorts, groups, block);
+            if (linkedParameterIds != null && block.SummaryCount > 0) NativeGroupRank.Describe(part, report, groups, block);
+        }
         var runningTotalOptions = linkedParameterIds == null ? null : RunningTotalOptions.For(part, nativeTotals, describedTotals);
         LayoutRunningTotalEntry[]? runningTotalEntries = null;
         if (linkedParameterIds != null && (runningTotalOptions != null || describedTotals.Length > 0))

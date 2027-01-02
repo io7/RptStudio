@@ -121,7 +121,9 @@ internal sealed class NativeCrossTabLayout
         if (levels.Length < 2) return null;
         var printable = Printable(part);
         var counted = printable.Select(f => f.Source).ToArray();
-        var numbers = printable.Where(f => f.NativeType is { Type: 6, Width: 8, ByteLength: 8 }).Select(f => f.Source).ToArray();
+        // Both insert dialogs select the first measure. Keep existing Number defaults ahead of integer IDs.
+        var numbers = printable.Where(f => Numeric(f.NativeType)).OrderBy(f => f.NativeType!.Type == 4)
+            .Select(f => f.Source).ToArray();
         return new(levels, numbers, counted);
     }
 
@@ -177,11 +179,15 @@ internal sealed class NativeCrossTabLayout
         return NativeFieldPool.Locate(payload, part.Records)!.Edit([], appends);
     }
 
+    // As in NativeGroupRecords.Summary, tag 126 references the original Int32 slot but
+    // declares the aggregate as Number. Only the counts need an Int32 result.
+    private static bool Numeric(NativeDatabaseFields.StorageType? type) =>
+        type is { Type: 4, Width: 4, ByteLength: 4 } or { Type: 6, Width: 8, ByteLength: 8 };
+
     private static NativeDatabaseFields.Field Measure(ReportDefinitionPart part, string source, CrossTabCalculation calculation)
     {
         var measure = Printable(part).FirstOrDefault(f => string.Equals(f.Source, source, StringComparison.OrdinalIgnoreCase));
-        if (measure?.NativeType is not { } type ||
-            !calculation.Counts && type is not { Type: 6, Width: 8, ByteLength: 8 })
+        if (measure?.NativeType is not { } type || !calculation.Counts && !Numeric(type))
             throw new ArgumentException("Summarize a number field, or count any database field.");
         return measure;
     }

@@ -14,9 +14,13 @@ public sealed record NamedGroup(string Name, string Operator, string Value)
     public string? To { get; init; }
 }
 
-/// <summary>What a group in specified order, or with a formula for its order, stores besides the choice itself.</summary>
+/// <summary>The additional settings for specified order, a formula or an existing Top or Bottom N.</summary>
 public sealed record GroupOrderDetails
 {
+    /// <summary>How many groups to keep in an existing Top or Bottom N.</summary>
+    [JsonNumberHandling(JsonNumberHandling.Strict)]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? RankCount { get; init; }
     /// <summary>The named groups in the order they print. Null for a group whose order is a formula.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<NamedGroup>? Named { get; init; }
@@ -34,7 +38,7 @@ public sealed record GroupOrderDetails
     internal IReadOnlyList<string>? Conditions { get; init; }
 }
 
-/// <summary>Give an existing group another order: Ascending, Descending, Specified or Formula.</summary>
+/// <summary>Choose Ascending, Descending, Specified or Formula, or revise an existing ranking with Top or Bottom.</summary>
 public sealed record GroupOrderChange(string Scope, string Group, string Order, GroupOrderDetails? Details = null);
 
 /// <summary>The condition of a named group as the editors show it, and as the formula text a report stores.</summary>

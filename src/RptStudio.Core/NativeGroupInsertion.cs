@@ -139,7 +139,10 @@ internal sealed class NativeGroupInsertion
         };
     }
 
-    private static IEnumerable<NativeGroupField> FormulaGroups(ReportDefinitionPart part, ReportDefinition report, int start, int count)
+    // Summaries can still be added when the band layout prevents inserting a new group.
+    internal IEnumerable<NativeGroupField> FormulaFields => Bindings.Values.Where(f => f.Pool == NativeFieldPool.Formula.Pool);
+
+    internal static IEnumerable<NativeGroupField> FormulaGroups(ReportDefinitionPart part, ReportDefinition report, int start, int count)
     {
         if (report.ConvertDatabaseNulls || count == 0) yield break;
         var modeled = report.Fields.OfType<FormulaField>().ToLookup(f => f.Name.TrimStart('@'), StringComparer.OrdinalIgnoreCase);
@@ -175,7 +178,7 @@ internal sealed class NativeGroupInsertion
         r.ReadMutf8String(0, out int size) is { Length: > 0 } field && field.Contains('.') &&
         size + 4 <= r.Data.Length && r.Data[size] == 0 && r.Data[size + 3] <= 1;
 
-    private static bool ValidAreaPairs(List<TslvRecord> records, int level, int detailStart)
+    internal static bool ValidAreaPairs(List<TslvRecord> records, int level, int detailStart)
     {
         int pair = 0, section = 0, remaining = -1, groups = 0;
         bool groupCondition = false;
@@ -189,13 +192,16 @@ internal sealed class NativeGroupInsertion
                     if (pair != 0) return false;
                     if (r.Tag == 136)
                     {
-                        if (i >= detailStart || records[i + 1] is not { Tag: 155, Data.Length: 3 } owner ||
+                        if (i >= detailStart || i + 1 >= records.Count || records[i + 1] is not { Tag: 155, Data.Length: 3 } owner ||
                             owner.Data[0] != 3 || Word(owner.Data, 1) != groups) return false;
                         groups++;
                         groupCondition = false;
                     }
                     pair = r.Tag;
                     break;
+                // A second owner can assign the footer to a different group.
+                case 155 when pair == 136 && records[i - 1].Tag != 136:
+                    return false;
                 case 131 or 133 or 135 or 137:
                     if (r.Tag != pair + 1 || remaining != -1 || (pair == 136 && !groupCondition)) return false;
                     pair = 0;

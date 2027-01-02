@@ -23,7 +23,7 @@ internal sealed partial class GroupDrawingPrint
     // addresses or that can be hidden is left out: the formats read and move it themselves.
     private static GrowingRow? GrowingCells(XElement? band, XNamespace ns, int heightTwips, HashSet<string> formatted)
     {
-        if (Only(band?.Element(ns + "TableRows")?.Elements(ns + "TableRow")) is not { } row ||
+        if (Only(PrintingRows(band, ns)) is not { } row ||
             Twips(row, "Height") != heightTwips || !Unsized(row) || HoldsRegion(row)) return null;
         var boxes = row.Element(ns + "TableCells")?.Elements(ns + "TableCell")
             .Select(cell => Only(cell.Element(ns + "ReportItems")?.Elements())).ToArray() ?? [];

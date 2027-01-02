@@ -7,7 +7,7 @@ using Xunit;
 
 namespace RptStudio.Tests;
 
-// Text rotation and vertical alignment in the cells of a cross-tab. No print of them by Crystal Reports is on file
+// Text rotation and alignment in the cells of a cross-tab. No print of them by Crystal Reports is on file
 // (unmeasured): a cell's text turns and moves inside its own object as text elsewhere does (ObjectLookPrintTests).
 public sealed class CrossTabLookTests
 {
@@ -49,7 +49,12 @@ public sealed class CrossTabLookTests
     private static async Task<Run[]> Print(ReportDocument doc, IEnumerable<object[]>? records = null)
     {
         var data = JsonSerializer.SerializeToElement((records ?? Records).Select(r => new Dictionary<string, object> { ["Region"] = "East", ["City"] = r[0], ["Quarter"] = r[1], ["Amount"] = r[2] }));
-        var print = await PrintedReport.RenderAsync(doc.SaveDesign(new()), data);
+        return await Print(doc.SaveDesign(new()), data);
+    }
+
+    private static async Task<Run[]> Print(byte[] report, JsonElement data)
+    {
+        var print = await PrintedReport.RenderAsync(report, data);
         Assert.Empty(print.Warnings);
         using var pdf = PdfDocument.Open(print.Pdf);
         var runs = new List<Run>();
@@ -164,6 +169,195 @@ public sealed class CrossTabLookTests
         Assert.Equal(["100.00", "200.00"], runs.Where((r, i) => r.Y - small[i].Y > 4).Select(r => r.Text));
         Assert.Equal(plain.Length, runs.Length);
         Assert.Equal(2, runs.Where((r, i) => r != small[i]).Count());
+    }
+
+    private static bool IsAt(Run run, (int Column, int Row, string Text) cell)
+    {
+        var (left, top, right) = Object(cell.Column, cell.Row);
+        return run.Text == cell.Text && run.X >= left - 1 && run.X < right && Math.Abs(run.Y - top - Baseline) < 1;
+    }
+
+    // Alignment codes as the file stores them: 1 left, 2 center and 3 right.
+    private static void Aligned(Run run, int column, int row, string alignment)
+    {
+        var (left, _, right) = Object(column, row);
+        if (alignment == "1") Near(left, run.X);
+        else if (alignment == "2") Near((left + right) / 2, (run.X + run.EndX) / 2);
+        else Near(right, run.EndX);
+    }
+
+    // The values and the totals share one matrix box. Each keeps the horizontal alignment of its own object.
+    [Theory]
+    [InlineData("value", "1")]
+    [InlineData("value", "2")]
+    [InlineData("row total", "1")]
+    [InlineData("row total", "2")]
+    [InlineData("column total", "1")]
+    [InlineData("column total", "2")]
+    [InlineData("grand total", "1")]
+    [InlineData("grand total", "2")]
+    public async Task EachKindOfSummaryAlignsHorizontallyAlone(string role, string alignment)
+    {
+        var plain = (await Print(Insert())).ToList();
+        var runs = (await Print(Set(Insert(), role, new PropertyEdit("Alignment", alignment)))).ToList();
+        foreach (var cell in Roles[role].Cells)
+        {
+            Aligned(Assert.Single(plain, r => IsAt(r, cell)), cell.Column, cell.Row, "3");
+            Aligned(Assert.Single(runs, r => IsAt(r, cell)), cell.Column, cell.Row, alignment);
+            plain.RemoveAll(r => IsAt(r, cell));
+            runs.RemoveAll(r => IsAt(r, cell));
+        }
+        Assert.Equal(plain, runs);
+    }
+
+    // The default of a summary is the right of its cell. DefaultAttribute keeps the stored alignment.
+    [Theory]
+    [InlineData("0", "crCenteredHorizontally", "2")]
+    [InlineData("1", "crRightAligned", "3")]
+    [InlineData("1", "crDefaultHorAligned", "3")]
+    [InlineData("2", "DefaultAttribute", "2")]
+    public async Task AFormulaAlignsEachValueHorizontally(string stored, string otherwise, string expected)
+    {
+        var plain = (await Print(Insert())).ToList();
+        var runs = (await Print(Set(Insert(), "value", new PropertyEdit("Alignment", stored,
+            $"If CurrentFieldValue > 60 Then crLeftAligned Else {otherwise}", "Crystal")))).ToList();
+        foreach (var cell in Roles["value"].Cells)
+        {
+            Aligned(Assert.Single(runs, r => IsAt(r, cell)), cell.Column, cell.Row, cell.Text is "100.00" or "200.00" ? "1" : expected);
+            plain.RemoveAll(r => IsAt(r, cell));
+            runs.RemoveAll(r => IsAt(r, cell));
+        }
+        Assert.Equal(plain, runs);
+    }
+
+    private static PropertyEdit AlignWhen(string condition, string stored = "1", string aligned = "crRightAligned", string otherwise = "DefaultAttribute") =>
+        new("Alignment", stored, $"If {condition} Then {aligned} Else {otherwise}", "Crystal");
+
+    // The value of the group is the CurrentFieldValue of its heading. The captions and all numbers stay where they are.
+    [Theory]
+    [InlineData("row heading", "Brook", "1", "crRightAligned", "DefaultAttribute", "3", "1")]
+    [InlineData("column heading", "Q2", "1", "crRightAligned", "DefaultAttribute", "3", "1")]
+    [InlineData("row heading", "Brook", "3", "crLeftAligned", "crCenteredHorizontally", "1", "2")]
+    [InlineData("column heading", "Q2", "3", "crLeftAligned", "crCenteredHorizontally", "1", "2")]
+    // Unlike a number, a text with the default alignment prints at the left.
+    [InlineData("row heading", "Brook", "2", "crDefaultHorAligned", "crRightAligned", "1", "3")]
+    // The result has no alignment, so the stored one stays.
+    [InlineData("row heading", "Brook", "3", "9", "crLeftAligned", "3", "1")]
+    public async Task AFormulaAlignsEachHeading(string role, string text, string stored, string aligned, string otherwise, string expected, string others)
+    {
+        var plain = (await Print(Insert())).ToList();
+        var runs = (await Print(Set(Insert(), role, AlignWhen($"CurrentFieldValue = \"{text}\"", stored, aligned, otherwise)))).ToList();
+        foreach (var cell in Roles[role].Cells)
+        {
+            Aligned(Assert.Single(runs, r => IsAt(r, cell)), cell.Column, cell.Row, cell.Text == text ? expected : others);
+            plain.RemoveAll(r => IsAt(r, cell));
+            runs.RemoveAll(r => IsAt(r, cell));
+        }
+        Assert.Equal(plain, runs);
+    }
+
+    // Formulas on both headings and on the totals beside them, with a stored alignment on the values.
+    [Fact]
+    public async Task HeadingsAndTotalsEachFollowTheirOwnFormula()
+    {
+        var doc = Set(Insert(), "row heading", AlignWhen("CurrentFieldValue = \"Brook\""));
+        doc = Set(doc, "column heading", AlignWhen("CurrentFieldValue = \"Q1\""));
+        doc = Set(doc, "row total", AlignWhen("CurrentFieldValue > 160", "3", "crLeftAligned"));
+        doc = Set(doc, "column total", AlignWhen("CurrentFieldValue > 160", "3", "crLeftAligned"));
+        doc = Set(doc, "value", new PropertyEdit("Alignment", "2"));
+        var runs = await Print(doc);
+        foreach (var (role, moved, aligned, otherwise) in new[]
+        {
+            ("row heading", "Brook", "3", "1"), ("column heading", "Q1", "3", "1"), ("row total", "200.00", "1", "3"),
+            ("column total", "300.00", "1", "3"), ("value", "", "2", "2"), ("grand total", "", "3", "3"),
+            ("row of totals", "", "1", "1"), ("column of totals", "", "1", "1")
+        })
+            foreach (var cell in Roles[role].Cells)
+                Aligned(Assert.Single(runs, r => IsAt(r, cell)), cell.Column, cell.Row, cell.Text == moved ? aligned : otherwise);
+    }
+
+    // The formula belongs to one level. The captions of its subtotal and of the grand total keep their place.
+    [Theory]
+    [InlineData(1, "East")]
+    [InlineData(2, "Ashby", "Brook", "Cliff")]
+    public async Task AFormulaAlignsTheHeadingsOfItsOwnLevel(int level, params string[] texts)
+    {
+        var doc = Insert(["Sales.Region", "Sales.City"]);
+        int index = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.GridId != null && o.Text == $"Row #{level} Name").FormatIndex!.Value;
+        var plain = await Print(doc);
+        var runs = await Print(ReportDocument.Open(doc.SetObjectFormat(new(new("", index), [AlignWhen("CurrentFieldValue <> \"\"")]))));
+        Assert.Equal(plain.Length, runs.Length);
+        var moved = runs.Where((r, i) => r != plain[i]).ToArray();
+        Assert.Equal(texts, moved.Select(r => r.Text));
+        Assert.All(moved, r => Near(Edge + level * Captions - Inside, r.EndX));
+    }
+
+    // A field in the formula has the value of the record that the section prints, as in the formulas of the values. No print
+    // of a heading by Crystal Reports is on file (unmeasured).
+    [Theory]
+    [InlineData("Report header", false, "3")]
+    [InlineData("Report header", true, "1")]
+    [InlineData("Report footer", false, "1")]
+    [InlineData("Report footer", true, "3")]
+    public async Task AFieldInAHeadingFormulaReadsTheRecordOfTheSection(string section, bool reverse, string expected)
+    {
+        foreach (string role in new[] { "row heading", "column heading" })
+        {
+            var doc = Set(Insert(section: section), role, AlignWhen("{Sales.City} = \"Ashby\""));
+            var runs = await Print(doc, reverse ? Enumerable.Reverse(Records) : Records);
+            foreach (var (column, row, text) in Roles[role].Cells)
+                Aligned(Assert.Single(runs, r => r.Text == text), column, row, expected);
+        }
+    }
+
+    // The grid prints once for each currency. Only the headings in the footer of currency A move.
+    [Fact]
+    public async Task AHeadingFormulaInAGroupFooterReadsTheRecordOfThatGroup()
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "InvoiceAgingGroupFooter.rpt")));
+        int index = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.GridId != null && o.Text == "Row #1 Name").FormatIndex!.Value;
+        var data = JsonSerializer.SerializeToElement(new[] { ("Current", "B", 1), ("Current", "A", 2), ("Late", "A", 3), ("Late", "B", 4) }.Select(r =>
+            new Dictionary<string, object> { ["@AgingBucket"] = r.Item1, ["name"] = "East", ["currency_code"] = r.Item2, ["amount_net"] = 1, ["amount_gross"] = 1, ["invoice_id"] = r.Item3 }));
+        async Task<Run[]> Headings(string condition) => [.. (await Print(doc.SetObjectFormat(new(new("", index), [AlignWhen(condition)])), data))
+            .Where(r => r.Text is "Current" or "Late").OrderBy(r => r.Page).ThenBy(r => r.Y)];
+        var left = await Headings("1 = 2");
+        var runs = await Headings("{invoice.currency_code} = \"A\"");
+        Assert.Equal(["Current", "Late", "Current", "Late"], runs.Select(r => r.Text));
+        Assert.Equal([true, true, false, false], runs.Select((r, i) => r.EndX > left[i].EndX + 1));
+        Near(runs[0].EndX, runs[1].EndX);
+        Assert.Equal(left[2..], runs[2..]);
+    }
+
+    // The report engine gives a number without a value as NaN. The formula then has no result and the other headings keep theirs.
+    [Fact]
+    public async Task AFormulaAlignsNumberHeadingsBesideOneWithoutAValue()
+    {
+        var doc = ReportDocument.Open(ReportDocument.CreateFromTable("Sales", [new("City", TableColumnType.Text), new("Year", TableColumnType.Integer), new("Amount", TableColumnType.Number)]));
+        doc = ReportDocument.Open(doc.InsertCrossTab(new("", doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Report header"), "SalesGrid", 0, 0, ["Sales.City"], ["Sales.Year"], "Sales.Amount")));
+        int index = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.GridId != null && o.Text == "Column #1 Name").FormatIndex!.Value;
+        var data = JsonSerializer.SerializeToElement(new int?[] { 2025, 2026, null }.Select(year => new Dictionary<string, object?> { ["City"] = "Ashby", ["Year"] = year, ["Amount"] = 5 }));
+        async Task<Run[]> Years(string condition) => [.. (await Print(doc.SetObjectFormat(new(new("", index), [AlignWhen(condition)])), data)).Where(r => r.Text is "2,025.00" or "2,026.00").OrderBy(r => r.Text)];
+        var left = await Years("1 = 2");
+        var runs = await Years("CurrentFieldValue > 2025");
+        Assert.Equal(["2,025.00", "2,026.00"], runs.Select(r => r.Text));
+        Assert.Equal(left[0], runs[0]);
+        Near(left[1].X + Column - 2 * Inside, runs[1].EndX);
+    }
+
+    // With one region its subtotal and the grand total print the same numbers, in rows of their own.
+    [Fact]
+    public async Task ASubtotalAlignsApartFromTheGrandTotal()
+    {
+        var doc = Insert(["Sales.Region", "Sales.City"]);
+        int index = doc.Layout.Sections.SelectMany(s => s.Objects)
+            .Single(o => o.GridId != null && o.Kind == "Field" && o.Bounds.Left == 3100 && o.Bounds.Top == 980).FormatIndex!.Value;
+        var runs = await Print(ReportDocument.Open(doc.SetObjectFormat(new(new("", index), [new("Alignment", "1")]))));
+        var totals = runs.Where(r => r.Text == "300.00").OrderBy(r => r.Y).ToArray();
+        Assert.Equal(2, totals.Length);
+        double left = Edge + 2 * Captions + Inside;
+        Near(left, totals[0].X);
+        Near(left + Column - 2 * Inside, totals[1].EndX);
+        Near(Row, totals[1].Y - totals[0].Y);
     }
 
     // A grid with two row levels has a caption for the subtotal of each region and one for the grand total.

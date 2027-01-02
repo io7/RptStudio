@@ -106,6 +106,8 @@ internal static class ReportScripts
                 throw new ArgumentException("Use a function identifier with letters, numbers or underscores.");
             if (!formatProperty && !condition && part.Formulas.Concat(part.CustomFunctions).OfType<NativeFormula>().Any(f => f.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))
                 throw new ArgumentException($"A script named '{name}' already exists in this report.");
+            if (!formatProperty && !condition && !function && part.ReportFields.ConflictingRankedFormula(name) is { } rankedSource)
+                throw new ArgumentException($"@{name} and {rankedSource} print under the same name. Choose another name for the new formula to preserve the ranked summary.");
         }
         bool basic = change.Syntax switch { "Crystal" => false, "Basic" => true, _ => throw new ArgumentException("Choose Crystal or Basic syntax.") };
         bool selection = original?.Purpose is 1 or 2 or 23;

@@ -41,6 +41,9 @@ internal sealed partial class TemplateView
         AutomationProperties.SetAutomationId(changeGroupOrder, "RptStudioGroupOrder");
         changeGroupOrder.Click += (_, _) => ShowGroupOrder();
         inspector.Children.Add(changeGroupOrder);
+        AutomationProperties.SetAutomationId(changeGroupRanking, "RptStudioGroupRanking");
+        changeGroupRanking.Click += (_, _) => ShowGroupRanking();
+        inspector.Children.Add(changeGroupRanking);
         intervalLabel.Target = calendarInterval;
         intervalOptions.Children.Add(intervalLabel);
         AutomationProperties.SetAutomationId(calendarInterval, "RptStudioGroupInterval");
@@ -136,12 +139,12 @@ internal sealed partial class TemplateView
             summaryArgumentLabel.Content = function.Argument == "Rank" ? "Rank" : "Percentile (0–100)";
             summaryArgument.Text = function.Argument == "Rank" ? "2" : "50";
         }
-        var numbers = current.SummarySources.Where(f => f.Numeric).Select(f => f.Source).ToArray();
+        var numbers = current.SummarySources.Where(f => f.Numeric && !f.RankedOnly).Select(f => f.Source).ToArray();
         var previousWeight = summaryWeight.SelectedItem as string;
         summaryWeight.ItemsSource = numbers;
         if (numbers.Length > 0) summaryWeight.SelectedIndex = Math.Max(0, Array.IndexOf(numbers, previousWeight));
         var previous = summaryField.SelectedItem as string;
-        var fields = current.SummarySources.Where(f => f.Numeric || !function.NumericOnly || function.TextAndDates && f.TextOrDate).Select(f => f.Source).ToArray();
+        var fields = current.SummarySources.Where(function.Takes).Select(f => f.Source).ToArray();
         summaryField.ItemsSource = fields;
         summaryField.SelectedIndex = Math.Max(0, Array.IndexOf(fields, previous));
     }
@@ -151,6 +154,9 @@ internal sealed partial class TemplateView
         groupOptions.Visibility = group == null ? Visibility.Collapsed : Visibility.Visible;
         changeGroupOrder.Visibility = group?.CanSetOrder == true ? Visibility.Visible : Visibility.Collapsed;
         changeGroupOrder.IsEnabled = !readOnly && !showingPreview;
+        bool canEditRanking = group != null && EditableRankDirection(group) != null;
+        changeGroupRanking.Visibility = canEditRanking ? Visibility.Visible : Visibility.Collapsed;
+        changeGroupRanking.IsEnabled = !readOnly && !showingPreview;
         bool summaries = group != null && (group.CanAddSummary || current.CanSummarizeReport && current.SummaryFunctions.Length > 0);
         summaryOptions.Visibility = summaries ? Visibility.Visible : Visibility.Collapsed;
         if (summaries)
@@ -181,7 +187,7 @@ internal sealed partial class TemplateView
         if (!group.CanEditOrder)
         {
             groupOptions.Visibility = Visibility.Collapsed;
-            description.Text += (group.CanSetOrder ? "\nGroup order: " : "\nGroup order (read-only): ") + GroupOrderText(group);
+            description.Text += (group.CanSetOrder || canEditRanking ? "\nGroup order: " : "\nGroup order (read-only): ") + GroupOrderText(group);
             foreach (var named in group.Order == "Specified" ? group.OrderDetails?.Named ?? Array.Empty<TemplateNamedGroup>() : Array.Empty<TemplateNamedGroup>())
                 description.Text += "\n    " + named.Name;
             return;

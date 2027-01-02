@@ -25,7 +25,8 @@ internal sealed class NativeCrossTabPair
     {
         if (grid is not { HasStoredSummaries: true, SummaryError: null, Rows.Count: > 0, Columns.Count: > 0 } ||
             !Matches(grid) || (uint)index >= part.Controls.Count ||
-            part.DatabaseFields.FindDeclared(grid.Measures[0].Field) is not { NativeType: { Type: 6 or 7, Width: 8, ByteLength: 8 } type } source ||
+            part.DatabaseFields.FindDeclared(grid.Measures[0].Field) is not { NativeType: { } type } source ||
+            type is not ({ Type: 4, Width: 4, ByteLength: 4 } or { Type: 6 or 7, Width: 8, ByteLength: 8 }) ||
             NativeFieldPool.Locate(part.Payload, part.Records) is not { } pool ||
             !pool.Consistent(NativeFieldPool.Database) || !pool.Consistent(NativeFieldPool.Summary)) return null;
 
@@ -45,6 +46,9 @@ internal sealed class NativeCrossTabPair
         var entries = pool.Entries(NativeFieldPool.Summary);
         int[] slots = [cells[0].GridField!.Value.Slot, cells[1].GridField!.Value.Slot];
         if (slots[0] == slots[1]) return null;
+        // Match NativeCrossTabLayout.SummaryEntry: an Int32 input keeps its database type
+        // for field selection, but its Sum is stored as Number.
+        var sumType = type.Type == 4 ? new NativeDatabaseFields.StorageType(6, 8, 8) : type;
         for (int i = 0; i < 2; i++)
         {
             int slot = slots[i];
@@ -55,7 +59,7 @@ internal sealed class NativeCrossTabPair
             {
                 var definition = new NativeSummaryDefinition("", 0, 0, NativeSummaryDefinition.Reference.Database(field),
                     new("", 0, ushort.MaxValue)) { ColumnPercentage = percentage };
-                return Frame(127, [..definition.Encode(percentage ? new(7, 8, 8) : type), ..Int32(stored.Owner)]);
+                return Frame(127, [..definition.Encode(percentage ? new(7, 8, 8) : sumType), ..Int32(stored.Owner)]);
             })) return null;
         }
 

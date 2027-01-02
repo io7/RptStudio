@@ -144,7 +144,11 @@ public sealed record RunningTotalOptions(IReadOnlyList<SummarySource> Sources, I
                 return [3, ..new Reference("@" + ReportScripts.RunningTotalConditionName, NativeFieldPool.Formula.Pool, slot ?? 0).Encode()];
             }
             if (when.Syntax != null) throw new ArgumentException($"Enter the {label} formula.");
-            // A change of a formula field is not offered: no archived Crystal print shows when it counts as a change.
+            // A change of a formula field is not offered: no report from Crystal shows how it is stored, and no archived
+            // Crystal print shows when it counts as a change. A condition formula can compare the two records.
+            if (when is { Group: null, Field: ['@', ..] changed } && Sources.Any(s => s.Source == changed))
+                throw new ArgumentException($"The {label} condition cannot be a change of the formula field {{{changed}}}. Use a formula that compares it with the record before" +
+                    (label == "reset" ? $", such as {{{changed}}} <> Previous({{{changed}}})." : "."));
             if (when is { Group: null, Field: { } value } && !value.StartsWith('@') && Sources.Any(s => s.Source == value))
                 return [1, ..Reference.Database(part.DatabaseFields.Resolve(value)).Encode()];
             if (when is { Field: null, Group: int group } && group is > 0 and <= ushort.MaxValue &&

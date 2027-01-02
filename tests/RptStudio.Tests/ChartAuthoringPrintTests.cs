@@ -81,6 +81,12 @@ public sealed class ChartAuthoringPrintTests
             .Where(r => r.Right <= axis.Right + 0.1).OrderBy(r => r.Left)
             .Select(r => (Math.Round(axis.Value(r.Bottom), 2), Math.Round(axis.Value(r.Top), 2))).ToArray();
 
+    internal static void AssertPositiveBars(Page page, int high, int ticks, params int[] values)
+    {
+        AssertTicks(page, "0", high.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        Assert.Equal(values.Select(value => (0d, (double)value)), Bars(page, Read(page, 0, high, ticks), Planned));
+    }
+
     // Rules of one colour drawn for a zero.
     private static double[] Rules(Page page, Axis axis, string color) =>
         page.Paths.Where(p => p.IsStroked && Hex(p.StrokeColor) == color && p.GetBoundingRectangle() is { Height: < 0.01 })
@@ -152,6 +158,227 @@ public sealed class ChartAuthoringPrintTests
         var axis = Read(page, -40, 160, 6);
         Assert.Equal([(0, 120), (0, 80), (0, 150)], Bars(page, axis, Planned));
         Assert.DoesNotContain("Not printed", Text(page));
+    }
+
+    private static byte[] GroupedChart(string section, bool twoValues, string order = "Ascending")
+    {
+        var doc = ReportDocument.Open(Sales().InsertGroup(new("", "Sales.Quarter", order, "Sales.Planned")));
+        string[] values = twoValues ? ["Sales.Planned", "Sales.Actual"] : ["Sales.Planned"];
+        return doc.InsertControl(Chart(doc, "Bar", values) with { Section = Section(doc, section) });
+    }
+
+    [Fact, InvariantCulture]
+    public async Task DailyCategoriesFollowTheMonthThenTheDayWithinIt()
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "TemporalStamps.rpt")));
+        doc = ReportDocument.Open(doc.InsertGroup(new("", "customer.since_date", "Descending") { Interval = "Monthly" }));
+        var report = doc.InsertControl(Chart(doc, "Bar", "customer.customer_id") with
+            { Chart = new("Bar", "customer.since_date", [new("customer.customer_id")]) });
+        var rows = JsonSerializer.SerializeToElement(new
+        {
+            rows = new[] { ("2026-01-20", 10), ("2026-01-05", 20), ("2026-02-03", 50) }
+                .Select(r => new Dictionary<string, object>
+                { ["customer.customer_id"] = r.Item2, ["customer.since_date"] = r.Item1 + "T00:00:00" })
+        });
+        var page = await Print(ReportDocument.Open(report), rows);
+        Assert.Equal([(0, 50), (0, 20), (0, 10)], Bars(page, Read(page, 0, 50, 6), Planned));
+    }
+
+    [Fact, InvariantCulture]
+    public async Task NamedCategoriesFollowTheGroupThenTheValueWithinIt()
+    {
+        var order = GroupOrderPrintTests.Named("Separate", GroupOrderPrintTests.Group("Later", "OneOf", "Q3; Q4"));
+        var report = GroupOrderPrintTests.SetOrder(GroupedChart("Report header", false), "Specified", order);
+        var page = await Print(ReportDocument.Open(report), Table(("Q1", 50, 1), ("Q4", 40, 2), ("Q3", 30, 3)));
+        Assert.Equal([(0, 30), (0, 40), (0, 50)], Bars(page, Read(page, 0, 50, 6), Planned));
+        Assert.Contains("Q3 Q4 Q1", Text(page));
+    }
+
+    [Fact, InvariantCulture]
+    public async Task GatheredCategoriesIncludeHiddenInnerRecordsInTheOuterSubtotal()
+    {
+        var doc = ReportDocument.Open(Sales().InsertGroup(new("", "Sales.Quarter", "Ascending", "Sales.Planned")));
+        doc = ReportDocument.Open(doc.InsertGroup(new("", "Sales.Region", "Ascending", "Sales.Planned")));
+        var report = doc.InsertControl(Chart(doc, "Bar", "Sales.Planned"));
+        report = TopNPrintTests.Select(report, "Record selection", "{Sales.Planned} < 150");
+        report = TopNPrintTests.Select(report, "Group selection", "Sum({Sales.Planned}, {Sales.Region}) > 50");
+        report = TopNPrintTests.Rank(report, 1, others: "Rest", field: "Sales.Planned");
+        var page = await Print(ReportDocument.Open(report), Rows());
+        Assert.Equal([(0, 160), (0, 80)], Bars(page, Read(page, 0, 160, 9), Planned));
+        Assert.Contains("Q1 Rest", Text(page));
+    }
+
+    [Theory, InvariantCulture]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task InnermostBarsIncludeTheFilteredShareOfAGroupInsideOthers(bool twoValues)
+    {
+        var doc = ReportDocument.Open(Sales().InsertGroup(new("", "Sales.Region", "Ascending", "Sales.Planned")));
+        doc = ReportDocument.Open(doc.InsertGroup(new("", "Sales.Quarter", "Ascending", "Sales.Planned")));
+        string[] values = twoValues ? ["Sales.Planned", "Sales.Actual"] : ["Sales.Planned"];
+        var report = doc.InsertControl(Chart(doc, "Bar", values) with { Section = Section(doc, "Report footer") });
+        report = TopNPrintTests.Select(report, "Group selection", "Sum({Sales.Planned}, {Sales.Quarter}) <> 9");
+        report = TopNPrintTests.Rank(report, 1, others: "Rest", field: "Sales.Planned");
+        // B's Q2 is filtered out, but together B and C have one visible Q2 with a subtotal of 15.
+        var rows = JsonSerializer.SerializeToElement(new
+        {
+            rows = new[] { ("A", "Q1", 100), ("B", "Q2", 9), ("B", "Q3", 5), ("C", "Q2", 6), ("C", "Q4", 12) }
+                .Select(r => new Dictionary<string, object>
+                {
+                    ["Sales.Region"] = r.Item1, ["Sales.Quarter"] = r.Item2,
+                    ["Sales.Planned"] = r.Item3, ["Sales.Actual"] = r.Item3 / 10m
+                })
+        });
+        var page = await Print(ReportDocument.Open(report), rows);
+        var axis = Read(page, 0, 100, 6);
+        Assert.Equal([(0, 100), (0, 15), (0, 5), (0, 12)], Bars(page, axis, Planned));
+        if (twoValues) Assert.Equal([(0, 10), (0, 1.5), (0, 0.5), (0, 1.2)], Bars(page, axis, Actual));
+    }
+
+    private static JsonElement Quarters() => Table(("Q2", 40, 12), ("Q1", 200, null), ("Q3", 80, 15),
+        ("Q4", 60, 25), ("Q4", 40, 5), ("Q3", 400, null));
+
+    // The record filter removes the extra 400, the group filter removes Q1 and Top N drops Q2.
+    // Q4 occurs twice and ranks ahead of Q3. Neither input nor alphabetical order gives these bars.
+    [Theory, InvariantCulture]
+    [InlineData("Report header")]
+    [InlineData("Report footer")]
+    public async Task TheChartFollowsTheGroupsLeftAfterBothSelectionsAndRanking(string section)
+    {
+        var report = TopNPrintTests.Select(GroupedChart(section, true), "Record selection", "{Sales.Planned} < 300");
+        report = TopNPrintTests.Select(report, "Group selection", "Sum({Sales.Planned}, {Sales.Quarter}) <= 100");
+        var doc = ReportDocument.Open(TopNPrintTests.Rank(report, 2, field: "Sales.Planned"));
+        Assert.Equal("Printed by RptStudio", doc.InspectFormat(Expert(doc)).Properties.Single(p => p.Key == "ChartPrinting").Value);
+        var page = await Print(doc, Quarters());
+        var axis = Read(page, 0, 100, 6);
+        Assert.Equal([(0, 100), (0, 80)], Bars(page, axis, Planned));
+        Assert.Equal([(0, 30), (0, 15)], Bars(page, axis, Actual));
+        string text = Text(page);
+        Assert.Contains("Q4 Q3", text);
+        Assert.DoesNotContain("Q1", text);
+        Assert.DoesNotContain("Q2", text);
+        Assert.DoesNotContain("without a value", text);
+    }
+
+    [Theory, InvariantCulture]
+    [InlineData("Report header", false)]
+    [InlineData("Report footer", false)]
+    [InlineData("Report header", true)]
+    [InlineData("Report footer", true)]
+    public async Task ARecordCategoryIncludesRejectedGroupsButExcludesRejectedRecords(string section, bool rank)
+    {
+        var doc = ReportDocument.Open(Sales().InsertGroup(new("", "Sales.Region", "Ascending", "Sales.Planned")));
+        var report = doc.InsertControl(Chart(doc, "Bar", "Sales.Planned", "Sales.Actual") with { Section = Section(doc, section) });
+        report = TopNPrintTests.Select(report, "Record selection", "{Sales.Planned} < 150");
+        report = rank ? TopNPrintTests.Rank(report, 1, field: "Sales.Planned")
+            : TopNPrintTests.Select(report, "Group selection", "Sum({Sales.Planned}, {Sales.Region}) > 50");
+        var page = await Print(ReportDocument.Open(report), Rows());
+        // Only North prints. South still adds 40 and 30 to Q1. The record filter removes Q4.
+        var axis = Read(page, -40, 160, 6);
+        Assert.Equal([(0, 160), (0, 80)], Bars(page, axis, Planned));
+        Assert.Equal([0], Rules(page, axis, Planned));
+        Assert.Equal([(0, 125), (-30, 0), (0, 60)], Bars(page, axis, Actual));
+        Assert.Contains("Q1 Q2 Q3", Text(page));
+        Assert.DoesNotContain("Q4", Text(page));
+        Assert.DoesNotContain("South", Text(page));
+    }
+
+    [Fact, InvariantCulture]
+    public async Task ARecordCategoryKeepsItsOwnOrderThroughBothSelectionsAndRanking()
+    {
+        var doc = ReportDocument.Open(Sales().InsertGroup(new("", "Sales.Planned", "Descending", "Sales.Planned")));
+        var report = TopNPrintTests.Select(doc.InsertControl(Chart(doc, "Bar", "Sales.Planned")), "Record selection", "{Sales.Planned} < 300");
+        report = TopNPrintTests.Select(report, "Group selection", "Sum({Sales.Planned}, {Sales.Planned}) <= 100");
+        report = TopNPrintTests.Rank(report, 2, field: "Sales.Planned");
+        var page = await Print(ReportDocument.Open(report), Quarters());
+        // Q1's 200 fails group selection, Q4's 60 misses Top N. Only Q3's 400 fails record selection.
+        AssertPositiveBars(page, 200, 6, 200, 40, 80, 100);
+        Assert.Contains("Q1 Q2 Q3 Q4", Text(page));
+    }
+
+    [Fact, InvariantCulture]
+    public async Task AnEmptyGroupSelectionKeepsRecordCategoriesUntilTheRecordSelectionIsEmpty()
+    {
+        var doc = ReportDocument.Open(Sales().InsertGroup(new("", "Sales.Region", "Ascending", "Sales.Planned")));
+        var report = TopNPrintTests.Select(doc.InsertControl(Chart(doc, "Bar", "Sales.Planned")), "Group selection", "False");
+        var page = await Print(ReportDocument.Open(report), Rows());
+        Assert.Equal([(0, 160), (0, 80), (0, 150)], Bars(page, Read(page, 0, 160, 9), Planned));
+        report = TopNPrintTests.Select(report, "Record selection", "False");
+        Assert.Contains("No data to chart.", Text(await Print(ReportDocument.Open(report), Rows())));
+    }
+
+    [Theory, InvariantCulture]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnOuterGroupChartsItsFullSubtotalInVisibleOrder(bool rank)
+    {
+        var doc = ReportDocument.Open(Sales().InsertGroup(new("", "Sales.Quarter", "Descending", "Sales.Planned")));
+        doc = ReportDocument.Open(doc.InsertGroup(new("", "Sales.Region", "Ascending", "Sales.Planned")));
+        var report = doc.InsertControl(Chart(doc, "Bar", "Sales.Planned"));
+        report = TopNPrintTests.Select(report, "Record selection", "{Sales.Planned} < 150");
+        report = rank ? TopNPrintTests.Rank(report, 1, level: 1, field: "Sales.Planned")
+            : TopNPrintTests.Select(report, "Group selection", "Sum({Sales.Planned}, {Sales.Region}) > 50");
+        var page = await Print(ReportDocument.Open(report), Rows());
+        // Q1's subtotal includes South even though only its North group prints.
+        var axis = Read(page, 0, 160, 9);
+        Assert.Equal([(0, 80), (0, 160)], Bars(page, axis, Planned));
+        Assert.Contains("160.00", Text(page));
+        Assert.DoesNotContain("South", Text(page));
+        Assert.Equal(rank ? new double[] { 0 } : [], Rules(page, axis, Planned));
+    }
+
+    [Fact, InvariantCulture]
+    public async Task OneSeriesFollowsDescendingSelectedGroupsAndReportsAnEmptySelection()
+    {
+        var report = GroupedChart("Report header", false, "Descending");
+        var selected = TopNPrintTests.Select(report, "Group selection", "Sum({Sales.Planned}, {Sales.Quarter}) <= 100");
+        var page = await Print(ReportDocument.Open(selected), Quarters());
+        Assert.Equal([(0, 100), (0, 40)], Bars(page, Read(page, 0, 100, 6), Planned));
+        Assert.Contains("Q4 Q2", Text(page));
+        var none = TopNPrintTests.Select(report, "Group selection", "False");
+        Assert.Contains("No data to chart.", Text(await Print(ReportDocument.Open(none), Quarters())));
+    }
+
+    [Theory, InvariantCulture]
+    [InlineData(false, false, "Rest")]
+    [InlineData(true, false, "Q1")]
+    [InlineData(false, true, "Q4")]
+    [InlineData(true, true, "Rest")]
+    public async Task TheOtherGroupsHaveOneBarEvenWhenTheirNameMatchesASelectedGroup(bool twoValues, bool bottom, string others)
+    {
+        var rows = Table(("Q1", 50, 5), ("Q2", 40, 4), ("Q3", 30, 3), ("Q4", 10, 1));
+        var bytes = TopNPrintTests.Rank(GroupedChart("Report header", twoValues), 2,
+            bottom: bottom, others: others, field: "Sales.Planned");
+        var page = await Print(ReportDocument.Open(bytes), rows);
+        var axis = Read(page, 0, bottom ? 100 : 50, 6);
+        double[] sums = bottom ? [10, 30, 90] : [50, 40, 40];
+        Assert.Equal(sums.Select(v => (0d, v)), Bars(page, axis, Planned));
+        if (twoValues) Assert.Equal(sums.Select(v => (0d, v / 10)), Bars(page, axis, Actual));
+        Assert.Contains((bottom ? "Q4 Q3 " : "Q1 Q2 ") + others, Text(page));
+    }
+
+    [Fact, InvariantCulture]
+    public async Task TheChartUsesRankOrderWhileAnOrdinaryChartKeepsCategoryOrder()
+    {
+        var rows = Table(("Q2", 80, 0), ("Q4", 20, 0), ("Q1", 100, 0));
+        var report = TopNPrintTests.Rank(GroupedChart("Report header", false), 2, bottom: true, field: "Sales.Planned");
+        var page = await Print(ReportDocument.Open(report), rows);
+        Assert.Equal([(0, 20), (0, 80)], Bars(page, Read(page, 0, 80, 9), Planned));
+        Assert.Contains("Q4 Q2", Text(page));
+        Assert.DoesNotContain("Q1", Text(page));
+        page = await Print(Placed("Bar", "Sales.Planned"), rows);
+        Assert.Equal([(0, 100), (0, 80), (0, 20)], Bars(page, Read(page, 0, 100, 6), Planned));
+        Assert.Contains("Q1 Q2 Q4", Text(page));
+    }
+
+    [Fact, InvariantCulture]
+    public async Task AnUnresolvedRankingDoesNotChartAllTheGroups()
+    {
+        var report = TopNPrintTests.Rank(GroupedChart("Report header", false), 2, field: "Sales.Planned", caption: "Sum of Sales.Actual");
+        var result = await PrintedReport.RenderAsync(report, Quarters());
+        Assert.Contains(result.Warnings, warning => warning.Contains("cannot calculate the summary that ranks them"));
+        using var pdf = PdfDocument.Open(result.Pdf);
+        Assert.Contains("RptStudio cannot determine which groups print", Text(pdf.GetPage(1)));
     }
 
     // With a subtitle, the title prints above the chart, once.

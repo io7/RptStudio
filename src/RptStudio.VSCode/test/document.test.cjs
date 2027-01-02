@@ -293,22 +293,25 @@ test('both editor request formats insert a group against the inspected revision'
 test('both editor request formats insert a cross-tab against the inspected revision', async () => {
   const bytes = await fs.readFile(path.resolve(__dirname, '../../../tests/fixtures/CrossTabSales.rpt'));
   const layout = await run('inspect', bytes);
-  assert.deepEqual(layout.crossTabFields.numbers, ['Sales.Amount']);
+  assert.deepEqual(layout.crossTabFields.numbers, ['Sales.Amount', 'Sales.Year']);
   const section = layout.sections.findIndex(s => s.name === 'Report header');
   const crossTab = {scope:'', section, name:'', left:0, top:0, rows:['Sales.Region','Sales.City'], columns:['Sales.Year'],
     summarized:'Sales.Amount', function:'Sum'};
-  const requests = [
-    {revision:layout.revision, insertCrossTab:crossTab},
-    {Revision:layout.revision, InsertCrossTab:{Scope:'', Section:section, Name:'', Left:0, Top:0, Rows:crossTab.rows,
-      Columns:crossTab.columns, Summarized:crossTab.summarized, Function:'Sum'}}
-  ];
-  for (const request of requests) {
-    const edited = await run('edit-v1', bytes, request);
-    const grid = (await run('inspect', edited)).sections[section].objects.find(o => o.kind === 'Cross-tab');
-    assert.equal(grid.name, 'CrossTab1');
-    assert.deepEqual(grid.crossTab.rows.map(a => a.field), crossTab.rows);
-    assert.deepEqual(grid.crossTab.columns.map(a => a.field), crossTab.columns);
-    await assert.rejects(run('edit-v1', edited, request), /different report revision/i);
+  for (const spec of [crossTab, {...crossTab, columns:['Sales.Quarter'], summarized:'Sales.Year', function:'Maximum'}]) {
+    const requests = [
+      {revision:layout.revision, insertCrossTab:spec},
+      {Revision:layout.revision, InsertCrossTab:{Scope:'', Section:section, Name:'', Left:0, Top:0, Rows:spec.rows,
+        Columns:spec.columns, Summarized:spec.summarized, Function:spec.function}}
+    ];
+    for (const request of requests) {
+      const edited = await run('edit-v1', bytes, request);
+      const grid = (await run('inspect', edited)).sections[section].objects.find(o => o.kind === 'Cross-tab');
+      assert.equal(grid.name, 'CrossTab1');
+      assert.deepEqual(grid.crossTab.rows.map(a => a.field), spec.rows);
+      assert.deepEqual(grid.crossTab.columns.map(a => a.field), spec.columns);
+      assert.deepEqual(grid.crossTab.measures.map(m => [m.field, m.function]), [[spec.summarized, spec.function]]);
+      await assert.rejects(run('edit-v1', edited, request), /different report revision/i);
+    }
   }
   await assert.rejects(run('edit-v1', bytes, {revision:layout.revision, insertCrossTab:{...crossTab, columns:['Sales.Region']}}));
 });
@@ -449,6 +452,33 @@ test('pending directions survive a new sort and removal cannot reuse a stale id'
   await doc.save(uri,true);
   const saved = await Report.open(uri);
   assert.deepEqual(saved.layout.recordSorts.keys.map(k => [k.id,k.field]), [[':s0','invoice.due_date']]);
+});
+// The same report, rows and orders as the Windows hand-over in tools/Test-RecordSorts.ps1, without the editors.
+test('VS Code reorders the detail sorts of a Visual Studio save and the rows print in each order', async t => {
+  const {CODE, NAME, ROWS, VISUAL_STUDIO, VS_CODE, printedMarks, sortKeys} = require('./record-sort-handoff.cjs');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'rptstudio-sort-'));
+  t.after(() => fs.rm(dir, {recursive:true, force:true}));
+  const uri = {fsPath:path.join(dir, 'Handoff.rpt')};
+  async function prints(bytes, marks) {
+    const printed = await run('print-report', bytes, {rows:ROWS});
+    assert.deepEqual(printed.warnings, []);
+    const page = await run('print-page', Buffer.from(printed.pdf,'base64'), 1);
+    assert.deepEqual([page.count, printedMarks(page.text)], [1, marks]);
+  }
+  let bytes = await fs.readFile(path.resolve(__dirname, '../../../tests/fixtures/meridian/BasicSyntax.rpt'));
+  await prints(bytes, 'A B C D E');
+  for (const edit of [{SetRecordSort:{Scope:'', Action:'Add', Field:CODE}}, {SetRecordSort:{Scope:'', Action:'Add', Field:NAME}},
+    {Changes:{RecordSortOrders:{':s1':'Descending'}}}])
+    bytes = await run('edit-v1', bytes, {Revision:(await run('inspect',bytes)).revision, ...edit});
+  await prints(bytes, VISUAL_STUDIO.marks);
+  await fs.writeFile(uri.fsPath, bytes);
+
+  const doc = await Report.open(uri);
+  assert.deepEqual(sortKeys(doc.layout), VISUAL_STUDIO.keys);
+  await doc.setRecordSort({action:'Up', scope:'', field:NAME, id:':s1'}, doc.epoch);
+  await doc.save(uri, true);
+  assert.deepEqual(sortKeys((await Report.open(uri)).layout), VS_CODE.keys);
+  await prints(await fs.readFile(uri.fsPath), VS_CODE.marks);
 });
 
 test('native writes reject unknown edit properties without producing a saved report', async () => {

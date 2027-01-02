@@ -35,7 +35,7 @@ public sealed class SubreportLinkParameterTypeTests
             doc = Open(doc.SetSubreportLink(new(Placement(doc).Id, name, source)));
             var link = Assert.Single(Placement(doc).SubreportLinks!);
             Assert.Equal((source, name, "orders.id", true), (link.Source, link.Parameter, link.SelectionField, link.SelectData));
-            Assert.Equal(!createdByLink, link.CanRemove);
+            Assert.True(link.CanRemove);
         }
         Assert.Throws<ArgumentException>(() => doc.SetSubreportLink(new(Placement(doc).Id, name, "orders.city")));
     }

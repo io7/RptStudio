@@ -1,6 +1,6 @@
 # Install RptStudio and work with a report
 
-This guide is for version 0.3.306. It takes you from a GitHub run to a printed report, and then says what the version can and cannot do. The [compatibility table](../ROADMAP.md#compatibility-at-03278) and the [control table](../ROADMAP.md#control-authoring-parity) give the details for each kind of object, with the tests behind them.
+This guide is for version 0.3.307. It takes you from a GitHub run to a printed report, and then says what the version can and cannot do. The [compatibility table](../ROADMAP.md#compatibility-at-03278) and the [control table](../ROADMAP.md#control-authoring-parity) give the details for each kind of object, with the tests behind them.
 
 ## 1. Find the packages
 
@@ -58,7 +58,7 @@ You need VS Code 1.90 or later. Install the .NET 10 runtime on the machine that 
 
 1. Run **Extensions: Install from VSIX…** and choose `rptstudio-vscode.vsix`. From a terminal, use `code --install-extension rptstudio-vscode.vsix`.
 2. To upgrade, install the newer package in the same way. It replaces the older one.
-3. Restart VS Code. `code --list-extensions --show-versions` shows `io7.rptstudio@0.3.306`.
+3. Restart VS Code. `code --list-extensions --show-versions` shows `io7.rptstudio@0.3.307`.
 4. To go back, run `code --install-extension rptstudio-vscode.vsix --force` with the older package. Without `--force`, VS Code keeps the newer version and says so.
 
 These steps were followed on Linux with VS Code 1.149.0 and an empty profile, from 0.3.268 to 0.3.276 and back.
@@ -112,9 +112,9 @@ The review can name charts, cross-tabs, summaries, search formulas and table lin
 | Create | A blank report, a report from one SQLite table, or a report from one SQL Server table or view. | No joins in the designer. |
 | Edit | Text, also with several styles, line breaks and fields in one text object. Fields, lines, boxes, pictures, running totals, sections, parameters and formulas. Cross-tabs in a report header or footer, with up to four levels on each axis. Charts in the header or footer of the main report. | A control or property that RptStudio cannot write safely is read-only. New OLE objects, maps and OLAP grids are not supported. The [control table](../ROADMAP.md#control-authoring-parity) lists the rest. |
 | Record sorts | In **Sort Order**, choose a database field and select **Add sort**. Choose ascending or descending. Move a key up or down to change its priority, or remove it. In Visual Studio, turn on **Report tools** and select the key in the outline to see its controls. | Requires a supported design without saved rows and a field already declared in that report. Formula sorts and keys tied to a group can prevent changes to the list. |
-| Groups and summaries | Order a group up or down, by named groups in your own order, or by a formula. Add 16 kinds of summary and a weighted average, and show a sum as a percentage of the report or of an outer group. | You can name groups on text, number and currency fields only. The editors do not create a top or bottom N, a sort by a summary, a correlation or a covariance. Those from Crystal print. Print preview says so when a group prints in another order than the one stored. |
+| Groups and summaries | Order a group up or down, by named groups in your own order, or by a formula. On a supported ranked group, change the direction and number of groups to keep. Add 16 kinds of summary and a weighted average, and show a sum as a percentage of the report or of an outer group. | You can name groups on text, number and currency fields only. The editors do not create a top or bottom N, a sort by a summary, a correlation or a covariance. Those from Crystal print. Print preview says so when a group prints in another order than the one stored. |
 | Special fields | Page, record and group numbers, dates and times, title and comments. Also the data date and time, the record selection formula, and the author, creation date and path of the file. | A field without a known value prints blank with a warning. You cannot place the group selection formula or a template field. |
-| Subreports | Create or import a subreport. Create the parameter for a link in the same step, for text, number, Boolean, date and date-time values. | For a currency or time value, create the parameter in the subreport first. |
+| Subreports | Create or import a subreport. Remove an explicit link and keep the child parameter. Create the parameter for a link in the same step, for text, number, Boolean, date and date-time values. | For a currency or time value, create the parameter in the subreport first. |
 | Save | **Save** rewrites only the parts you changed. A save without changes gives the same bytes. **Save As** keeps the format. | If another program changed the file, the editor refuses to overwrite it. Use **Save As**. |
 | Print and export | **Print preview** and **Save PDF…** show the same pages. **Print…** sends them to a printer, at actual size or fitted to the page, and follows the job in the print queue. | PDF is the only export format. VS Code does not list Windows printers that ask for a file name. The output on paper has not been compared with the PDF. |
 | Data | JSON rows, the rows saved in the report, a SQLite file, or one SQL Server table or view. | Up to 8 MiB of JSON and two million cells. SQL Server refresh stops above 10,000 rows. RptStudio never uses the connection saved in a report and never runs SQL from it. |
@@ -127,22 +127,22 @@ The browser editor is for small changes. It has no print preview and no PDF expo
 
 These cases give a wrong or incomplete print without stopping it. Check for them before you rely on a report.
 
-- A division by zero normally stops the print and names the formula. In a Crystal `Select` expression with a total, only the chosen result counts. On an empty report, `Count` returns zero. With null values preserved, dividing directly by an empty `Sum` leaves the result blank. A formula that reads a total and divides after a loop or a variable assignment can still print ∞ without a warning.
+- A division by zero normally stops the print and names the formula. In a Crystal `Select` expression with a total, only the chosen result counts. On an empty report, `Count` returns zero. With null values preserved, dividing directly by an empty `Sum` leaves the result blank. For a formula that divides after a loop or a local assignment, RptStudio also checks the result when it evaluates the summary. A hidden field or an unused branch does not stop the print.
 - In the main report body, a formula field that combines a total with the page count can use the final number of pages. Check the result for formulas embedded in text objects, page bands and subreports.
 - When no record is selected, a color, font, number format or **Display String** with a formula can keep its fixed setting, for example when the formula reads a summary or the position of the record. There is no warning. **Suppress** does read them then, if its formula has Crystal syntax.
 - A counter in a `WhileReadingRecords` formula can include rows left out by a formula filter or an unanswered prompt. For an independent formula filter, a warning names the counter and gives the number of excluded records when it can. A linked subreport omits the count because the input can include other parents’ records. Check the numbering against the original print.
 - A text that grows longer than a page is cut at the bottom of the page. With a database field in the page footer, a page with only the footer can follow it.
-- After a forced page break, a page footer can be missing. This happens when it holds a group summary, a database picture, an object that a condition hides, or a formula that joins the number of pages with a field. The roadmap lists [the cases](../ROADMAP.md#fields-in-the-page-footer).
+- After a forced page break, a page footer can be missing. This happens when it holds a database picture, an object that a condition hides, or a formula that joins the number of pages with a field. The roadmap lists [the cases](../ROADMAP.md#fields-in-the-page-footer).
 - An invalid position in `Mid`, `Left`, `Right` or `InStr` stops the print too. In a formula that reads a total, it prints an empty field.
-- Stored population statistics, median, mode, percentile and ranked summaries can use a numeric formula in a report or group header or footer. RptStudio leaves these statistics blank with a warning when they include descendant groups in a hierarchy. Percentages of these formula summaries remain unsupported.
+- You can add Median, Mode, Percentile, Nth largest, Nth smallest and Nth most frequent on a numeric Crystal formula that reads each record. Stored population statistics also support a numeric formula in a report or group header or footer. RptStudio leaves these statistics blank with a warning when they include descendant groups in a hierarchy. Percentages of these formula summaries remain unsupported.
 - Some properties are saved but not printed, such as a formula for the position or width of a subreport, and a link on a line or box.
 - Maps and 3D, scatter, radar, bubble, stock, numeric axis, gauge, Gantt, funnel and histogram charts do not print. Check the warnings before sharing a PDF. Most charts with a summary for each subgroup can also be missing or incomplete.
-- A supported report-header column chart can show monthly sums for the top groups. RptStudio uses a logarithmic scale for positive sums. Each tick represents ten times the previous value. The legend shows the month of each group's first printed date. Two groups share a key when their first date and time match. The same month can appear twice when those values differ. Check the detail sort if the legend changes after a refresh. The PDF warns if RptStudio cannot draw all the series.
+- A supported report-header column chart can show monthly sums for the top or bottom groups. RptStudio uses a logarithmic scale for positive sums. Each tick represents ten times the previous value. The legend shows the month of each group's first printed date. Two groups share a key when their first date and time match. The same month can appear twice when those values differ. Check the detail sort if the legend changes after a refresh. The PDF warns if RptStudio cannot draw all the series.
 - A report can group records by ID and display a name from another column. RptStudio recognises the generated `ToText` formula for one text column. It uses that name in group headings, text in group and detail sections, and `GroupName` formulas. Two IDs with the same name still have separate totals. Check page headers, page footers and custom formulas that combine several columns.
 
 A report with an OLAP grid makes no PDF. The message names the grid.
 
-These combinations have not been tested with 0.3.306:
+These combinations have not been tested with 0.3.307:
 
 - macOS and ARM64. The VS Code package holds libraries for them, but the tests run on x64 Windows and Linux only.
 - An application that uses the printing package, and the result on paper.

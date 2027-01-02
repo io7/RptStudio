@@ -62,6 +62,43 @@ public sealed class RecordSortAuthoringTests
     }
 
     [Fact]
+    public async Task VsCodeMovesASortKeyThatVisualStudioSavedAndTheRowsPrintInEachOrder()
+    {
+        var table = ReportDocument.Open(ReportDocument.CreateFromTable("stock",
+            [new("name", TableColumnType.Text), new("code", TableColumnType.Text), new("mark", TableColumnType.Text)]));
+        int details = table.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        byte[] report = table.InsertControl(new("", details, "Field", "Mark", new(0, 0, 1500, 240)) { Binding = "stock.mark" });
+        // Names and codes both repeat, and no two rows agree on both.
+        var rows = JsonSerializer.SerializeToElement(new[] { "Birch B02 A", "Alder B02 B", "Cedar A01 C", "Alder A01 D", "Birch A01 E" }
+            .Select(row => row.Split(' ')).Select(row => new Dictionary<string, string>
+            { ["stock.name"] = row[0], ["stock.code"] = row[1], ["stock.mark"] = row[2] }));
+        async Task<string> Print(byte[] bytes) => string.Join(" ", await Lines(bytes, rows));
+        static IEnumerable<string> Keys(byte[] bytes) => ReportDocument.Open(bytes).Layout.RecordSorts!.Keys.Select(k => k.Field + " " + k.Direction);
+
+        byte[] added = VisualStudio(VisualStudio(report, add: "stock.code"), add: "stock.name");
+        byte[] first = VisualStudio(added, descending: ":s1");
+        Assert.Equal(["stock.code Ascending", "stock.name Descending"], Keys(first));
+        byte[] second = Change(first, "Up", "stock.name", ":s1");
+        Assert.Equal(["stock.name Descending", "stock.code Ascending"], Keys(second));
+        Assert.Equal("A B C D E", await Print(report));
+        Assert.Equal("C E D A B", await Print(first));
+        Assert.Equal("C E A D B", await Print(second));
+
+        static byte[] VisualStudio(byte[] original, string? add = null, string? descending = null)
+        {
+            var doc = ReportDocument.Open(original);
+            var write = new TemplateWrite { Revision = doc.Layout.Revision! };
+            if (add != null) write.SetRecordSort = new() { Scope = "", Action = "Add", Field = add };
+            if (descending != null)
+            {
+                write.Changes = new() { Revision = doc.Layout.Revision!, WriteVersion = NativeEdit.Version };
+                write.Changes.RecordSortOrders[descending] = "Descending";
+            }
+            return JsonSerializer.Deserialize<NativeEdit>(EngineJson.Serialize(write), NativeEdit.JsonOptions(true))!.Apply(doc);
+        }
+    }
+
+    [Fact]
     public void DatabaseKeysUseTheirDeclarationSlotsInTheSelectionAndBandGap()
     {
         byte[] original = Table();

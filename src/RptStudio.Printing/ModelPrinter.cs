@@ -258,15 +258,16 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
         // A subreport's group selection and top/bottom N run over the rows its own record selection keeps.
         if (subreportData.Count > 0)
         {
-            foreach (var (stem, placement, missingValue) in PrintSubreportParameters.DataPlacements(printModel, mainRdl, subreportRdls, subreportData, companions, parms))
+            foreach (var (stem, placement, missingValue, parentKeys) in PrintSubreportParameters.DataPlacements(printModel, mainRdl,
+                subreportRdls, subreportData, companions, parms, definition => scopes?.GetValueOrDefault(definition).Layout))
             {
                 var child = placement.Report!;
                 string prefix = SubreportMessages.Prefix(placement);
-                subreportRdls[stem] = PrintSubreportParameters.RequireParentKeys(placement, subreportRdls[stem]);
+                subreportRdls[stem] = PrintSubreportParameters.RequireParentKeys(parentKeys, subreportRdls[stem]);
                 string? cut = null;
                 string childRdl = subreportRdls[stem];
                 if (wholeRdls.TryGetValue(stem, out var whole))
-                    (childRdl, cut) = (PrintSubreportParameters.RequireParentKeys(placement, PrintTimeFunctions.Rewrite(whole)), childRdl);
+                    (childRdl, cut) = (PrintSubreportParameters.RequireParentKeys(parentKeys, PrintTimeFunctions.Rewrite(whole)), childRdl);
                 (subreportRdls[stem], var childCounts) = await PrintAllRecords.PlanAsync(child, scopes?.GetValueOrDefault(child).Layout, formats?.HoldSuppress(subreportRdls[stem]) ?? subreportRdls[stem], childRdl, stem, printedFooters);
                 subreportRdls[stem] = formats?.ReleaseSuppress(subreportRdls[stem], stem) ?? subreportRdls[stem];
                 if (cut == null) childRdl = subreportRdls[stem];
@@ -300,7 +301,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                 {
                     linkedSelections[stem] = new(child, childRdl, subreportData[stem], childValues, printClock, childLayout, ordered, availableCells, readPass, message => RecordError(SubreportMessages.Add(prefix, message)),
                         totals, warnings, cut, opening, childCounts, prefix, missing, indirect, childAnswers.GetValueOrDefault(placement),
-                        readPass?.OrderFor(placement), placement.Links.Count > 0);
+                        readPass?.OrderFor(parentKeys), placement.Links.Count > 0);
                     continue;
                 }
                 PrintCrossTabFormats.Open(child, childLayout, readPass?.Source, childValues, prefix);
@@ -359,9 +360,13 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
             var charted = PrintChartPalette.NeedsSelection(printModel, layout)
                 ? await SelectionProbe.SelectedIndicesAsync(mainRdl, rows, parms) : null;
             printRdl = PrintChartPalette.Apply(printModel, printRdl, rows, layout, charted);
-            var authored = PrintAuthoredChart.NeedsSelection(printModel, layout)
-                ? charted ?? await SelectionProbe.SelectedIndicesAsync(mainRdl, rows, parms) : null;
-            printRdl = PrintAuthoredChart.Apply(printModel, printRdl, rows, layout, authored);
+            // A group selection can remove and renumber rows. Probe the record filter on
+            // the original table so its indices still include records in discarded groups.
+            var authored = rows == rootData ? charted : null;
+            if (authored == null && PrintAuthoredChart.NeedsSelection(printModel, layout))
+                authored = await SelectionProbe.SelectedIndicesAsync(mainRdl, rootData, parms);
+            var groupOrder = await PrintAuthoredChart.GroupOrderAsync(printModel, mainRdl, rows, layout, parms);
+            printRdl = PrintAuthoredChart.Apply(printModel, printRdl, rootData, layout, authored, groupOrder: groupOrder);
         }
         else printRdl = PrintAuthoredChart.Apply(printModel, printRdl, null, layout, null);
 

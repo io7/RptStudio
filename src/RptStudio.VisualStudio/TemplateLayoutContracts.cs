@@ -90,6 +90,8 @@ internal sealed class TemplateGroup
     [DataMember] public string[]? Intervals { get; set; }
     [DataMember] public bool CanEditOrder { get; set; }
     [DataMember] public bool CanSetOrder { get; set; }
+    // The N of a stored Top N or Bottom N that can change in place. Null for every other group.
+    [DataMember] public int? EditableRankCount { get; set; }
     [DataMember] public string[]? NamedGroupOperators { get; set; }
     [DataMember] public TemplateGroupOrderDetails? OrderDetails { get; set; }
     [DataMember] public bool CanEditInterval { get; set; }

@@ -19,7 +19,7 @@ namespace RptStudio.Printing;
 // So each section that prints also writes the footer's record texts, unseen, for its own record.
 // After pagination every footer takes the texts of the last section on its page, and a page that a
 // break row ended gets a copy of the footer. A footer with a part that cannot be worked out here,
-// such as a group summary, is copied only from the last page, and only for the same last record.
+// such as a database picture, is copied only from the last page, and only for the same last record.
 //
 // A page footer without a field is a band of the page, and prints outside the records. The result of a
 // format formula is in the records all the same. A result that is the same in every record goes into the
@@ -119,7 +119,10 @@ internal sealed partial class PrintPageFooterRecords
         // The items of the band that show the first record on each page.
         var first = new HashSet<XElement>(band);
         if (table == null || bottom.Length == 0 && band.All(OfHeader)) return Unchanged();
-        var bands = (table.Element(ns + "TableGroups")?.Elements(ns + "TableGroup") ?? [])
+        var groups = table.Elements(ns + "TableGroups").Elements(ns + "TableGroup").ToArray();
+        var groupScopes = groups.Elements(ns + "Grouping").Attributes("Name").Select(a => a.Value)
+            .Where(name => PrintSummaryGroups.GroupName().IsMatch(name)).ToHashSet(StringComparer.Ordinal);
+        var bands = groups
             .SelectMany(g => new[] { Rows(g.Element(ns + "Header")), Rows(g.Element(ns + "Footer")) })
             .Append(Rows(table.Element(ns + "Details"))).ToList();
         // Also the break after a report header, which prints above the table or in a table of its own.
@@ -182,8 +185,10 @@ internal sealed partial class PrintPageFooterRecords
                 if (Accumulates(expression)) next.Cover = false;
                 // A total of all records is the same on every page. The copies below print in another
                 // scope, so one that names no scope stays unknown beside a value that changes.
-                expression = WithoutTotals(FirstValue().Replace(expression, "0"), wholeTable, out bool local);
-                bool record = Reads(expression), page = ReadsPage(expression);
+                expression = WithoutTotals(FirstValue().Replace(expression, "0"), wholeTable,
+                    id < next.PageBand ? groupScopes : null, out bool local, out bool grouped);
+                if (grouped) next.Cover = false;
+                bool record = grouped || Reads(expression), page = ReadsPage(expression);
                 return new(record, page, !Summarizes(expression) && !expression.Contains("ReportItems!", StringComparison.OrdinalIgnoreCase) &&
                     !(local && (record || page)) && !(record && ReadsPageCount(expression)));
             }
@@ -594,12 +599,13 @@ internal sealed partial class PrintPageFooterRecords
     private readonly record struct Part(bool Record, bool Page, bool Known);
 
     // The expression without its totals of the whole table: aggregates with no scope, which in a table
-    // footer cover the table, or with one of these scopes. Any other aggregate is left in. Local is
-    // true when one of the totals had no scope. A running value of the whole table and a value of the
-    // record before it go with the record, as the record's number does.
-    private static string WithoutTotals(string expression, string[] scopes, out bool local)
+    // footer cover the table, or with one of these scopes. Local is true for a total with no scope.
+    // A summary naming a group of this table follows the record just like a running value. The
+    // section's copy keeps the original expression, so the engine totals the whole named group
+    // even when the page ends partway through it.
+    private static string WithoutTotals(string expression, string[] scopes, IReadOnlySet<string>? groups, out bool local, out bool grouped)
     {
-        local = false;
+        local = grouped = false;
         for (int from = 0; Total().Match(expression, from) is { Success: true } call;)
         {
             int depth = 1, end = call.Index + call.Length;
@@ -612,8 +618,11 @@ internal sealed partial class PrintPageFooterRecords
             string inner = expression[from..(end - 1)];
             string? scope = LastScope().Match(inner) is { Success: true } named ? named.Groups[1].Value : null;
             bool running = RunningTotal().IsMatch(call.Value);
-            if (scope == null && running || scope != null && !scopes.Contains(scope, StringComparer.OrdinalIgnoreCase) || Summary().IsMatch(inner) || PageGlobal().IsMatch(inner)) continue;
+            bool group = !running && scope != null && groups?.Contains(scope) == true;
+            if (scope == null ? running : !group && !scopes.Contains(scope, StringComparer.OrdinalIgnoreCase)) continue;
+            if (Summary().IsMatch(inner) || PageGlobal().IsMatch(inner)) continue;
             local |= scope == null;
+            grouped |= group;
             string rest = running ? "RowNumber(Nothing)" : "0";
             expression = string.Concat(expression.AsSpan(0, call.Index), rest, expression.AsSpan(end));
             from = call.Index + rest.Length;

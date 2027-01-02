@@ -16,6 +16,50 @@ export function groupOrderText(group) {
   return {Formula:"Determined by formula", OriginalOrder:"Original order"}[group.order] ?? group.order;
 }
 
+const MAX_RANK_COUNT = 32767;
+
+// The stored Top N or Bottom N when the report engine can change it in place. Null for every other group.
+export function groupRank(group) {
+  const count = group.editableRankCount;
+  if (group.canSetOrder || !Number.isInteger(count) || count < 1 || count > MAX_RANK_COUNT) return null;
+  const order = ["Top", "Bottom"].find(name => group.order === name + " " + count);
+  return order ? {order, count} : null;
+}
+
+// The request for the engine, or undefined when the dialog still shows the stored ranking.
+export function groupRankChange(rank, order, text) {
+  const count = /^\d+$/.test(text.trim()) ? Number(text) : 0;
+  if (count < 1 || count > MAX_RANK_COUNT) throw new Error("Enter a whole number of groups from 1 to " + MAX_RANK_COUNT + ".");
+  return order === rank.order && count === rank.count ? undefined : {order, details:{rankCount:count}};
+}
+
+export function showGroupRank({group, save, restoreFocus}) {
+  const rank = groupRank(group);
+  const modal = parameterModal("Top N or Bottom N of the group on " + group.field, "group-rank-dialog", restoreFocus);
+  const choice = parameterNode("select"), count = parameterNode("input");
+  for (const order of ["Top", "Bottom"]) choice.add(new Option(order + " N", order));
+  choice.value = rank.order;
+  count.type = "number";
+  count.min = "1";
+  count.max = String(MAX_RANK_COUNT);
+  count.step = "1";
+  count.value = String(rank.count);
+  const fields = parameterNode("div", undefined, "parameter-head");
+  fields.append(parameterLabel("Print the groups", choice), parameterLabel("Number of groups (N)", count));
+  modal.body.append(fields, parameterNode("p",
+    "The summary that ranks the groups and the setting for all other groups stay as they are.", "parameter-note"));
+  // The dialog shows its own message, like the other orders.
+  modal.form.noValidate = true;
+  modal.form.onsubmit = event => {
+    event.preventDefault();
+    modal.run(async () => {
+      const change = groupRankChange(rank, choice.value, count.value);
+      if (change) await save(change);
+    }, count);
+  };
+  modal.open(choice);
+}
+
 export function showGroupOrder({group, order, save, restoreFocus}) {
   const details = group.orderDetails ?? {};
   const modal = parameterModal("Order of the group on " + group.field, "group-order-dialog", restoreFocus);

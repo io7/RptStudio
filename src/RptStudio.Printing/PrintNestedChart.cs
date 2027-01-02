@@ -18,7 +18,7 @@ internal static class PrintNestedChart
     {
         if (layout == null || rows.Rows.Count == 0 || CultureInfo.CurrentCulture.Calendar is not GregorianCalendar ||
             !string.IsNullOrWhiteSpace(report.GroupSelectionFormula) ||
-            report.Groups.FirstOrDefault()?.TopN is not { DiscardOthers: true, Bottom: false })
+            report.Groups.FirstOrDefault()?.TopN is not { DiscardOthers: true })
             return rdl;
         var sites = layout.Sections.SelectMany(s => s.Objects).Where(o => o.Chart is
             { NestedSumField: not null, Subtitle: "", Footnote: "", Appearance.AutomaticColumns: true }).ToArray();

@@ -2,7 +2,7 @@ import {showFormatEditor} from "./format-editor.js";
 import {attachReportMenu, showPrintDateAndTime} from "./print-date-and-time.js";
 import {showSubreportLinks} from "./subreport-links.js";
 import {showParameterFields, showNewRunningTotal, showRunningTotalFields} from "./parameter-fields.js";
-import {showGroupOrder, groupOrderText} from "./group-order.js";
+import {showGroupOrder, showGroupRank, groupRank, groupOrderText} from "./group-order.js";
 import {createFormulaComponents} from "./formula-components.js";
 import {drawingRefusal} from "./drawing-rules.js";
 import {groupDatabaseFields} from "./database-fields.js";
@@ -227,7 +227,7 @@ const inspector = createInspector({
   renderReport: renderer.renderReport,
   updateActions, updateSave, notify,
   setCaption: textEditor.setCaption,
-  editSubreport, openFormat, openTextObject, reportFonts, openSubreportLinks, openGroupOrder, groupOrderText
+  editSubreport, openFormat, openTextObject, reportFonts, openSubreportLinks, openGroupOrder, groupOrderText, groupRank
 });
 
 async function openFormat(obj, opener, action, textElement) {
@@ -475,14 +475,16 @@ async function setRecordSort(change) {
 }
 
 // A pending direction is saved with the new order, which then replaces it.
+// A Top N or Bottom N has its own dialog, which keeps the group ranked.
 function openGroupOrder(group) {
-  if (state.busy || state.preview || !group.canSetOrder) return;
+  const ranked = !!groupRank(group);
+  if (state.busy || state.preview || !group.canSetOrder && !ranked) return;
   const scope = byId("scope").value, revision = docs.get("")?.revision;
   const current = () => {
     if (docs.get("")?.revision !== revision || byId("scope").value !== scope || !docs.has(scope))
       throw new Error("The report changed. Close the dialog and try again.");
   };
-  showGroupOrder({
+  (ranked ? showGroupRank : showGroupOrder)({
     group, order:groupOrders.get(group.id) ?? group.order,
     save:async change => {
       current();

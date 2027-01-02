@@ -58,6 +58,19 @@ public sealed class NestedGroupChartTests
     }
 
     [Fact]
+    public async Task MonthlySumsFollowTheLowestGroupsWhenRankingFromTheBottom()
+    {
+        var printed = await PrintedReport.RenderAsync(Report("Sum", bottom: true), Rows);
+        using var pdf = PdfDocument.Open(printed.Pdf);
+        var page = pdf.GetPage(1);
+        var words = page.GetWords().OrderByDescending(w => w.BoundingBox.Bottom).ThenBy(w => w.BoundingBox.Left).ToArray();
+        Assert.Equal(["Alder", "Birch"], words.Where(w => w.Text is "Willow" or "Birch" or "Alder")
+            .OrderBy(w => w.BoundingBox.Left).Select(w => w.Text));
+        Assert.Equal(["4/2025", "1/2025", "2/2025", "3/2025"], words.Select(w => w.Text).Where(t => Regex.IsMatch(t, @"^\d+/\d{4}$")));
+        Assert.Empty(printed.Warnings);
+    }
+
+    [Fact]
     public async Task OnlyEqualFirstDatesShareASeriesAcrossGroups()
     {
         var rows = JsonSerializer.SerializeToElement(new[]
@@ -109,7 +122,7 @@ public sealed class NestedGroupChartTests
         Assert.Contains(printed.Warnings, w => w.Contains("MonthlyChart") && w.Contains("incomplete"));
     }
 
-    private static byte[] Report(string function, int? drawingOption = null)
+    private static byte[] Report(string function, int? drawingOption = null, bool bottom = false)
     {
         var doc = ReportDocument.Open(Table());
         doc = ReportDocument.Open(doc.InsertControl(new("", 2, "Field", "DetailDate", new(0, 0, 3000, 220))
@@ -123,7 +136,7 @@ public sealed class NestedGroupChartTests
             doc = ReportDocument.Open(doc.SetObjectFormat(new(new("", Section: group.HeaderSection), [new("SectionSuppress", "true")])));
         var report = doc.InsertControl(new("", ChartAuthoringTests.Section(doc, "Report header"), "Chart", "MonthlyChart",
             new(0, 0, 9600, 5400)) { Chart = new("Bar", "ledger.id", [new(Amount)]) });
-        report = TopNPrintTests.Rank(DescribeOuterGroup(report), 2);
+        report = TopNPrintTests.Rank(DescribeOuterGroup(report), 2, bottom: bottom);
         report = NativeReportFixture.ReplaceContents(report, "", envelope =>
         {
             var payload = ContentsCodec.Decode(envelope);
@@ -155,7 +168,8 @@ public sealed class NestedGroupChartTests
         Assert.Equal(function == "Sum" ? Amount : null, chart.NestedSumField);
         var groups = saved.Groups;
         Assert.Equal("ledger.region", groups[0].CaptionField);
-        Assert.True(groups[0].Ranking is { Count: 2, Bottom: false, Discard: true, Summary.Operation: 0 });
+        Assert.True(groups[0].Ranking is { Count: 2, Discard: true, Summary.Operation: 0 });
+        Assert.Equal(bottom, groups[0].Ranking!.Bottom);
         Assert.Equal("Monthly", groups[1].Interval);
         Assert.Equal("Ascending", groups[1].Order);
         return report;

@@ -5,7 +5,7 @@ using static RptStudio.Core.NativeControlWriter;
 namespace RptStudio.Core;
 
 /// <summary>
-/// The condition of an unranked report group (tag 229) with the fields that its order changes. A specified order
+/// The condition of a report group (tag 229) with the fields that its order changes. A specified order
 /// stores direction 3, a word that says named groups follow, and between tags 229 and 230 one tag 231 with the choice
 /// for the other records and the number of groups, a tag 233 with name and condition for each group, and an empty
 /// tag 232. An order by formula names its formula in the last field reference and keeps the direction stored before.
@@ -26,25 +26,48 @@ internal sealed record NativeGroupCondition(TslvRecord Record, string Field, byt
     internal byte Interval => Record.Data[DirectionAt - 1];
     internal byte Direction => Record.Data[DirectionAt];
     internal bool HasNamedGroups => Record.Data[NamedAt + 1] == 1;
+    internal int RankCountAt => OthersEnd;
 
     /// <summary>Null when any part of the record differs from the layout above.</summary>
-    internal static NativeGroupCondition? Read(TslvRecord record, int level)
+    internal static NativeGroupCondition? Read(TslvRecord record, int level, int expectedRankCount = 0, bool namedCaption = false)
     {
         var data = record.Data;
         int at = 0;
         if (record.Schema != 0x700 || Reference() is not var (field, pool, slot) || field.Length == 0) return null;
         int direction = at + 1;
         at += 3;
+        if (expectedRankCount > 0 && (at > data.Length || data[direction] != data[direction + 1])) return null;
         int others = at;
         if (Text() is not { Length: > 0 }) return null;
         int othersEnd = at;
-        if (Word() != 0 || Word() < 0 || Text() == null) return null; // the N and the discard word of a top N
+        if (Word() != expectedRankCount) return null;
+        int discard = Word();
+        if (discard < 0 || expectedRankCount > 0 && discard > 1 || Text() == null) return null;
         // Older reports name the group's caption "Group #1" alone.
-        if (Reference() is not (var name, 4, _) || name != NativeGroupRecords.GroupName(level) && name + " Name" != NativeGroupRecords.GroupName(level) ||
+        if (Reference() is not (var name, 4, var captionSlot) || expectedRankCount > 0 && captionSlot != level ||
+            name != NativeGroupRecords.GroupName(level) && name + " Name" != NativeGroupRecords.GroupName(level) ||
             Reference() is not (var order, 1, var orderSlot) || order != "@" + NativeGroupRecords.OrderName(level)) return null;
         if (Word() != ushort.MaxValue || Word() != 0 || Word() != 0) return null;
         int named = at;
-        if (Word() is not (0 or 1) || Word() != 0 || Word() != 0 || !None() || Word() != 0 || !None() || !None()) return null;
+        if (Word() is not (0 or 1) || Word() != 0 || Word() != 0) return null;
+        if (namedCaption)
+        {
+            // The rank editor has verified the generated caption and its field reference.
+            // It changes only the count, before the caption. Leave all caption options intact.
+            if (expectedRankCount <= 0 || Reference() is not ("@GroupNameFormula", 1, _)) return null;
+        }
+        else if (!None()) return null;
+        if (Word() != 0 || !None() || !None()) return null;
+        if (namedCaption && (at >= data.Length || data[at] != 1)) return null;
+        // The older caption layout ends with the enabled flag, eight reserved bytes,
+        // a set option and ten reserved bytes. There is no order formula slot.
+        if (namedCaption && data.Length - at == 21)
+        {
+            if (data.AsSpan(at + 1, 8).IndexOfAnyExcept((byte)0) >= 0 || BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(at + 9)) != 1 ||
+                data.AsSpan(at + 11).IndexOfAnyExcept((byte)0) >= 0) return null;
+            return new(record, field, pool, slot, orderSlot, null)
+                { DirectionAt = direction, OthersAt = others, OthersEnd = othersEnd, NamedAt = named };
+        }
         at += 9;
         if (Word() != 0 || Word() != 0 || !None() || Word() != 0) return null;
         int sort = at;

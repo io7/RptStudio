@@ -9,6 +9,7 @@ internal sealed class TemplateSummarySource
     [DataMember] public string Source { get; set; } = "";
     [DataMember] public bool Numeric { get; set; }
     [DataMember] public bool TextOrDate { get; set; }
+    [DataMember] public bool RankedOnly { get; set; }
 }
 
 [DataContract]
@@ -20,6 +21,9 @@ internal sealed class TemplateSummaryFunction
     [DataMember] public string? Argument { get; set; }
     [DataMember] public bool CanBePercentage { get; set; }
     [DataMember] public bool TextAndDates { get; set; }
+    [DataMember] public bool Ranked { get; set; }
+    internal bool Takes(TemplateSummarySource source) =>
+        source.RankedOnly ? Ranked : source.Numeric || !NumericOnly || TextAndDates && source.TextOrDate;
     public override string ToString() => Label;
 }
 

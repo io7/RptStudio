@@ -54,8 +54,10 @@ internal sealed class NativeParameterAuthoring
         var definition = native.Definition with { DefaultValue = entry?.DefaultValue(native.Type), ShowOnPanel = entry?.ShowOnPanel is { Length: > 0 } panel ? panel : "None" };
         parameter = parameter with { Entry = entry, Definition = definition };
         string? problem = scopeProblem;
-        if (native.Source.Length > 0 || linkedIds.Contains(native.Id) || child && name.StartsWith("Pm-", StringComparison.OrdinalIgnoreCase))
+        if (native.Source.Length > 0 || linkedIds.Contains(native.Id))
             problem ??= "This parameter receives its value from a subreport link.";
+        else if (child && name.StartsWith("Pm-", StringComparison.OrdinalIgnoreCase))
+            problem ??= "Use Subreport Links to link this parameter to a parent field.";
         if (entry == null) problem ??= "The parameter has no prompt definition that RptStudio can edit.";
         else problem ??= entry.Problem ?? Agrees(definition, native, entry);
         return parameter with { Problem = problem };

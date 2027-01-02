@@ -409,6 +409,7 @@ dialog th, dialog td { border: 1px solid #bbc6d6; padding: .3rem .65rem; }
 .running-total-formula[hidden] { display: none; }
 .running-total-formula textarea { resize: vertical; font-family: var(--vscode-editor-font-family, monospace); }
 .format-dialog.group-order-dialog { width: min(48rem, calc(100vw - 24px)); }
+.format-dialog.group-rank-dialog { width: min(31rem, calc(100vw - 24px)); }
 .group-order-dialog .parameter-values table { margin-top: 6px; }
 .group-order-dialog .parameter-values td:nth-child(1) { width: 26%; }
 .group-order-dialog .parameter-values td:nth-child(3) { width: 38%; }
