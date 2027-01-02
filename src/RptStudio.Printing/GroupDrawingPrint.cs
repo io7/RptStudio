@@ -57,7 +57,8 @@ namespace RptStudio.Printing;
 // that print are counted without it, and a repeated header needs no mark for its row. SP40
 // gives suppressed details, page headers and page footers no room (SuppressedDetail,
 // PHSuppressed, PageFooterSuppressed); that it treats one section of a group band the same
-// way is an inference.
+// way is an inference. So is it that a footer of several sections, all always suppressed, ends
+// its drawings where a single suppressed one does, whichever of the sections they end in.
 // Other headers and footers of several sections keep their drawings at their local size. A word-1
 // line can name a footer even though SP40 prints it horizontally. In a main
 // report with one nonrepeating group, equal endpoints give a point in its
@@ -214,11 +215,12 @@ internal sealed partial class GroupDrawingPrint
         bool mainLayout = report.Groups is [{ RepeatGroupHeader: false }] && !bands.Any(s => s.RepeatGroupHeader);
         var levels = new List<Level>();
         // The sections of a group band that can print. A band in which none can keeps them all:
-        // a single suppressed footer ends its drawings at the last row above it.
+        // a footer with only suppressed sections ends its drawings at the last row above it.
+        static bool NeverPrints(Section s) => s.Suppress && s.SuppressFormula == null;
         Section[] BandOf(SectionType type, int level)
         {
             var all = bands.Where(s => s.Type == type && s.GroupLevel == level).ToArray();
-            return all.Where(s => !s.Suppress || s.SuppressFormula != null).ToArray() is { Length: > 0 } printing ? printing : all;
+            return all.Where(s => !NeverPrints(s)).ToArray() is { Length: > 0 } printing ? printing : all;
         }
         Section[] FootersOf(int level) => BandOf(SectionType.GroupFooter, level);
         for (int level = 0; level < report.Groups.Count; level++)
@@ -237,8 +239,10 @@ internal sealed partial class GroupDrawingPrint
             if (headers.Length > 1 && !split && (clipWidth != 0 || !report.Groups[level].RepeatGroupHeader ||
                 headers.Any(s => !s.RepeatGroupHeader || s.Suppress || s.SuppressFormula != null || s.HeightTwips <= 0) ||
                 headers.Skip(1).Any(s => s.Objects.Count != 0))) continue;
+            var footers = FootersOf(level);
             if (headers is not [var header, ..]
-                || FootersOf(level) is not [var footer]
+                || footers is not [var footer, ..]
+                || footers.Length > 1 && !footers.All(NeverPrints)
                 || header.Suppress || header.SuppressFormula != null || footer.SuppressFormula != null)
                 continue;
 
@@ -252,14 +256,16 @@ internal sealed partial class GroupDrawingPrint
             {
                 if (split) continue;
                 do endLevel++;
-                while (endLevel < report.Groups.Count && FootersOf(endLevel) is [{ Suppress: true, SuppressFormula: null }]);
+                while (endLevel < report.Groups.Count && FootersOf(endLevel) is { Length: > 0 } hidden && hidden.All(NeverPrints));
                 var last = endLevel < report.Groups.Count ? FootersOf(endLevel) : details;
                 if (last is not [{ Suppress: false, SuppressFormula: null } row2]) continue;
                 end = row2;
             }
             // A split header keeps the drawings of its first section at their local size.
             var starts = split ? headers.Skip(1).Select((s, i) => (Section: s, Row: i + 1)).ToArray() : [(header, 0)];
-            foreach (var (from, headerRow) in starts) Collect(from, footer, SpanKind.HeaderToFooter, headerRow);
+            // With several suppressed footer sections a drawing can end in any of them.
+            foreach (var (from, headerRow) in starts)
+                foreach (var to in footers) Collect(from, to, SpanKind.HeaderToFooter, headerRow);
             // With two nonrepeating levels SP40 prints one cross-level drawing per
             // outer group. Only the first inner header or footer participates.
             if (level == 0 && clipWidth == 0 && report.Groups.Count == 2 && !report.Groups.Any(g => g.RepeatGroupHeader)

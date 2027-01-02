@@ -72,8 +72,69 @@ public sealed class SuppressedSectionDrawingTests
         Assert.All(outer, u => Assert.Equal(LocalHeight, u.Bottom - u.Top, .2));
     }
 
+    // Every footer section of a group is suppressed. The line ends in the original footer and the
+    // box in the added section; both end where they do with the one suppressed footer.
+    [Theory]
+    [InlineData(true, false, true, true)]
+    [InlineData(true, false, false, false)]
+    [InlineData(false, true, true, false)]
+    [InlineData(false, true, false, true)]
+    [InlineData(true, true, true, true)]
+    [InlineData(true, true, false, false)]
+    public async Task SeveralSuppressedFooterSectionsEndTheDrawingsAsOneDoes(bool outer, bool inner, bool first, bool repeat)
+    {
+        int[] hidden = HiddenLevels(outer, inner);
+        using var single = await Print(Design(repeat, hidden));
+        AssertContinued(single, repeat, outer, inner);
+        using var pdf = await Print(WithSecondHiddenFooters(repeat, first, hidden));
+        AssertSamePrint(single, pdf);
+    }
+
+    [Fact]
+    public async Task SeveralSuppressedFooterSectionsInsideASubreportEndTheDrawingsAsOneDoes()
+    {
+        int[] hidden = [0, 1];
+        using var single = await PrintEmbedded(Design(true, hidden));
+        AssertContinued(single, repeat: true, outerHidden: true, innerHidden: true);
+        using var pdf = await PrintEmbedded(WithSecondHiddenFooters(repeat: true, first: false, hidden));
+        AssertSamePrint(single, pdf);
+    }
+
+    // A section that a condition can hide, beside a suppressed footer of the outer group or in the
+    // inner footer that would end the outer drawings. The last printed row is then not known.
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(1, false)]
+    [InlineData(1, true)]
+    public async Task AConditionalFooterSectionStillKeepsTheOuterDrawingsLocal(int conditionalLevel, bool innerHidden)
+    {
+        var report = Design(repeat: false, HiddenLevels(outer: true, innerHidden));
+        AddSection(report, SectionType.GroupFooter, 0, first: false, suppress: true);
+        AddSection(report, SectionType.GroupFooter, conditionalLevel, first: false, suppress: false);
+        using var pdf = await Print(report);
+        var lines = pdf.GetPages().SelectMany(p => Uprights(p, OuterLine)).ToArray();
+        Assert.Equal(2, lines.Length);
+        Assert.All(lines, u => Assert.Equal(LocalHeight, u.Bottom - u.Top, .2));
+    }
+
+    private static int[] HiddenLevels(bool outer, bool inner) => new[] { 0, 1 }.Where(level => level == 0 ? outer : inner).ToArray();
+
+    private static ReportDefinition WithSecondHiddenFooters(bool repeat, bool first, params int[] levels)
+    {
+        var report = Design(repeat, levels);
+        foreach (int level in levels)
+        {
+            var footer = report.Sections.Single(s => s.Type == SectionType.GroupFooter && s.GroupLevel == level);
+            AddSection(report, SectionType.GroupFooter, level, first, suppress: true);
+            var added = report.Sections.Single(s => s.Type == SectionType.GroupFooter && s.GroupLevel == level && s != footer);
+            foreach (var box in report.Sections.SelectMany(s => s.Objects).OfType<BoxObject>().Where(b => b.EndSection == footer))
+                box.EndSection = added;
+        }
+        return report;
+    }
+
     // North's second bin runs over the page end. South has one short bin on page 2.
-    private static void AssertContinued(PdfDocument pdf, bool repeat)
+    private static void AssertContinued(PdfDocument pdf, bool repeat, bool outerHidden = false, bool innerHidden = false)
     {
         Assert.Equal(2, pdf.NumberOfPages);
         var (page1, page2) = (pdf.GetPage(1), pdf.GetPage(2));
@@ -87,9 +148,11 @@ public sealed class SuppressedSectionDrawingTests
         // A repeated outer header starts the outer piece, and the inner one resumes below it.
         Assert.Equal(repeat ? Band - Start : 0, inner2[0].Top - outer2[0].Top, .2);
         // Each group's drawings end at the same offset in two footers that follow each other,
-        // and the next outer group starts below the second one.
-        Assert.Equal(Band, outer2[0].Bottom - inner2[0].Bottom, .2);
-        Assert.Equal(Band - End + Start, outer2[1].Top - outer2[0].Bottom, .2);
+        // and the next outer group starts below the second one. With a hidden footer they end at
+        // the bottom of the last printed row, where the next band starts.
+        double belowInner = innerHidden ? 0 : Band - End, belowOuter = outerHidden ? 0 : Band - End;
+        Assert.Equal(belowInner + (outerHidden ? 0 : End), outer2[0].Bottom - inner2[0].Bottom, .2);
+        Assert.Equal(belowOuter + Start, outer2[1].Top - outer2[0].Bottom, .2);
     }
 
     private static void AssertSamePrint(PdfDocument expected, PdfDocument actual)
@@ -137,7 +200,7 @@ public sealed class SuppressedSectionDrawingTests
         return report;
     }
 
-    private static ReportDefinition Design(bool repeat)
+    private static ReportDefinition Design(bool repeat, params int[] hiddenFooters)
     {
         var report = Blank();
         report.Groups.Add(new GroupDefinition { Level = 0, TableName = "Stock", FieldName = "Region", RepeatGroupHeader = repeat });
@@ -149,6 +212,7 @@ public sealed class SuppressedSectionDrawingTests
         Section Group(SectionType type, int level, string caption) => new()
         {
             Type = type, GroupLevel = level, HeightTwips = 300, RepeatGroupHeader = repeat && type == SectionType.GroupHeader && level == 0,
+            Suppress = type == SectionType.GroupFooter && hiddenFooters.Contains(level),
             Objects = [new TextObject { Name = caption, Text = caption, Bounds = new(0, 0, 1800, 240), Format = Font }]
         };
         var (outer, inner) = (Group(SectionType.GroupHeader, 0, "OuterStart"), Group(SectionType.GroupHeader, 1, "InnerStart"));
