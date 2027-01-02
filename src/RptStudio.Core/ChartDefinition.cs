@@ -81,7 +81,7 @@ public sealed record ChartDefinition(int StyleCode, int Subtype, string Family, 
     // What the editors say about printing this chart.
     [System.Text.Json.Serialization.JsonIgnore]
     internal string Printing => ChartTypes.NotPrinted.Contains(Family) ? "Not printed yet"
-        : NestedSumField != null ? "Monthly Top N sums use a logarithmic scale when supported. Check the PDF warnings."
+        : NestedSumField != null ? "Monthly sums for ranked groups use a logarithmic scale when supported. Check the PDF warnings."
         : NestedSeries ? "Group levels may be missing from the print"
         : Type != null && Data?.Editable == true ? "Printed by RptStudio" : "Printed by the report engine";
     private int WritableText { get; init; }

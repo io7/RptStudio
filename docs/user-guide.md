@@ -1,6 +1,6 @@
 # Install RptStudio and work with a report
 
-This guide is for version 0.3.306. It takes you from a GitHub run to a printed report, and then says what the version can and cannot do. The [compatibility table](../ROADMAP.md#compatibility-at-03278) and the [control table](../ROADMAP.md#control-authoring-parity) give the details for each kind of object, with the tests behind them.
+This guide is for version 0.3.307. It takes you from a GitHub run to a printed report, and then says what the version can and cannot do. The [compatibility table](../ROADMAP.md#compatibility-at-03278) and the [control table](../ROADMAP.md#control-authoring-parity) give the details for each kind of object, with the tests behind them.
 
 ## 1. Find the packages
 
@@ -58,7 +58,7 @@ You need VS Code 1.90 or later. Install the .NET 10 runtime on the machine that 
 
 1. Run **Extensions: Install from VSIX…** and choose `rptstudio-vscode.vsix`. From a terminal, use `code --install-extension rptstudio-vscode.vsix`.
 2. To upgrade, install the newer package in the same way. It replaces the older one.
-3. Restart VS Code. `code --list-extensions --show-versions` shows `io7.rptstudio@0.3.306`.
+3. Restart VS Code. `code --list-extensions --show-versions` shows `io7.rptstudio@0.3.307`.
 4. To go back, run `code --install-extension rptstudio-vscode.vsix --force` with the older package. Without `--force`, VS Code keeps the newer version and says so.
 
 These steps were followed on Linux with VS Code 1.149.0 and an empty profile, from 0.3.268 to 0.3.276 and back.
@@ -137,12 +137,12 @@ These cases give a wrong or incomplete print without stopping it. Check for them
 - You can add Median, Mode, Percentile, Nth largest, Nth smallest and Nth most frequent on a numeric Crystal formula that reads each record. Stored population statistics also support a numeric formula in a report or group header or footer. RptStudio leaves these statistics blank with a warning when they include descendant groups in a hierarchy. Percentages of these formula summaries remain unsupported.
 - Some properties are saved but not printed, such as a formula for the position or width of a subreport, and a link on a line or box.
 - Maps and 3D, scatter, radar, bubble, stock, numeric axis, gauge, Gantt, funnel and histogram charts do not print. Check the warnings before sharing a PDF. Most charts with a summary for each subgroup can also be missing or incomplete.
-- A supported report-header column chart can show monthly sums for the top groups. RptStudio uses a logarithmic scale for positive sums. Each tick represents ten times the previous value. The legend shows the month of each group's first printed date. Two groups share a key when their first date and time match. The same month can appear twice when those values differ. Check the detail sort if the legend changes after a refresh. The PDF warns if RptStudio cannot draw all the series.
+- A supported report-header column chart can show monthly sums for the top or bottom groups. RptStudio uses a logarithmic scale for positive sums. Each tick represents ten times the previous value. The legend shows the month of each group's first printed date. Two groups share a key when their first date and time match. The same month can appear twice when those values differ. Check the detail sort if the legend changes after a refresh. The PDF warns if RptStudio cannot draw all the series.
 - A report can group records by ID and display a name from another column. RptStudio recognises the generated `ToText` formula for one text column. It uses that name in group headings, text in group and detail sections, and `GroupName` formulas. Two IDs with the same name still have separate totals. Check page headers, page footers and custom formulas that combine several columns.
 
 A report with an OLAP grid makes no PDF. The message names the grid.
 
-These combinations have not been tested with 0.3.306:
+These combinations have not been tested with 0.3.307:
 
 - macOS and ARM64. The VS Code package holds libraries for them, but the tests run on x64 Windows and Linux only.
 - An application that uses the printing package, and the result on paper.

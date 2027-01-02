@@ -20,7 +20,7 @@ internal static class PrintNestedSeries
     {
         if (rows.Rows.Count is 0 or > 1_000_000 || report.Groups is not [var outer, var inner, ..] ||
             outer.Condition != GroupCondition.EachValue || !PrintTopN.Chooses(outer) ||
-            outer.TopN is not { Bottom: false, DiscardOthers: true, Count: > 0 } top ||
+            outer.TopN is not { DiscardOthers: true, Count: > 0 } top ||
             outer.SortOrder is not (GroupSortOrder.Ascending or GroupSortOrder.Descending) ||
             inner.Condition != GroupCondition.Monthly || inner.SortOrder != GroupSortOrder.Ascending ||
             PrintGroupNames.Description(inner) != null || report.Groups.Skip(1).Any(g => g.TopN != null) ||

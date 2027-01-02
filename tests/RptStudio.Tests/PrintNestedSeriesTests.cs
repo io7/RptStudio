@@ -125,7 +125,7 @@ public sealed class PrintNestedSeriesTests
     {
         var (report, rows) = Example();
         report.Groups[0].TopN!.Bottom = true;
-        Assert.Null(Read(report, rows, "sales.amount"));
+        Assert.Equal(["West", "East"], Read(report, rows, "sales.amount")!.Select(c => c.Label));
         report.Groups[0].TopN!.Bottom = false;
         report.Groups[2].TopN = new() { Count = 1 };
         Assert.Null(Read(report, rows, "sales.amount"));
