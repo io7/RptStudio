@@ -42,12 +42,20 @@ internal static partial class PrintEngineCalls
     [GeneratedRegex(@"^(?:\{(?!\?)|(?:next|previous)\s*\()", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex OfARecord();
 
-    internal static bool Has(string? text) => text != null && (text.Contains(Formula + "(", StringComparison.Ordinal) || text.Contains(Later + "(", StringComparison.Ordinal));
+    internal static bool Has(string? text) => text != null && (text.Contains(Formula + "(", StringComparison.Ordinal) ||
+        text.Contains(Later + "(", StringComparison.Ordinal) || text.Contains("RptStudioDivides(", StringComparison.Ordinal));
+
+    // Use the field's already bound inputs and cache key. The marker asks about the
+    // evaluation error, even when the field itself would display no value.
+    internal static string? DivisionCondition(string text) =>
+        Only(FormulaCalls.WithoutComments(text, basic: false)) is { Name: Formula, Arguments: [var values, _] }
+            ? $"RptStudioDivides({values})" : null;
 
     /// <summary>The call as the report engine finds it, or null for another function.</summary>
     internal static string? Call(string name, string[] arguments) => (name.ToLowerInvariant(), arguments.Length) switch
     {
         ("rptstudioformula", 2) => Typed($"{RdlType}.{nameof(Calculate)}({arguments[0]})", arguments[1].Trim()),
+        ("rptstudiodivides", 1) => $"{RdlType}.{nameof(Divides)}({arguments[0]})",
         ("rptstudiolater", 3) => Typed($"{RdlType}.{nameof(Missing)}({arguments[0]}, {arguments[1]})", arguments[2].Trim()),
         ("rptstudioinput", 2) => $"{RdlType}.{nameof(Add)}({arguments[0]}, {arguments[1]})",
         _ => null
@@ -247,18 +255,18 @@ internal static partial class PrintEngineCalls
         var source = Decode(inner);
         string[] read = [.. values];
         return new(FormulaCalls.Replace(source.Text, source.Basic, _ => null, field => read[int.Parse(field[(field.IndexOf('.') + 1)..^1], CultureInfo.InvariantCulture)]), source.Basic) { ResultKind = source.Kind };
+    }
 
-        // The call that is the whole text.
-        static FormulaCalls.Call? Only(string text)
+    // The call that is the whole text.
+    private static FormulaCalls.Call? Only(string text)
+    {
+        FormulaCalls.Call? found = null;
+        FormulaCalls.Replace(text, false, call =>
         {
-            FormulaCalls.Call? found = null;
-            FormulaCalls.Replace(text, false, call =>
-            {
-                if (call.Text.Length == text.Trim().Length) found = call;
-                return "";
-            });
-            return found;
-        }
+            if (call.Text.Length == text.Trim().Length) found = call;
+            return "";
+        });
+        return found;
     }
 
     // The engine takes a null column for an empty text in {field} = "". A null of another formula ends this one there, and so does a neighbor
@@ -289,6 +297,17 @@ internal static partial class PrintEngineCalls
     /// <summary>The value of a formula.</summary>
     public static object? Calculate(object? values)
     {
+        var value = CachedValue(values);
+        if (value is not Failed failed) return value;
+        if (failed.Condition == null) return failed.Message;
+        Active.Value?.Failures.TryAdd($"A condition has no value: {failed.Message.TrimEnd('.')}. The condition is: {failed.Condition}", true);
+        return null;
+    }
+
+    public static bool Divides(object? values) => CachedValue(values) is Failed { NativeError: true, Message: PrintDivisions.Reason };
+
+    private static object? CachedValue(object? values)
+    {
         string request = (string)values!;
         // The values are JSON. A space in a text would end one, so read them one after another.
         int end = request.IndexOf(Mark);
@@ -296,7 +315,7 @@ internal static partial class PrintEngineCalls
         if (Active.Value is not { } print)
         {
             using var alone = Begin();
-            return Calculate(values);
+            return CachedValue(values);
         }
         var (source, calculated) = print.Formulas.GetOrAdd(key, _ => (Decode(key), new()));
         // A report asks for one value more than once on a record, and for some on every record.
@@ -307,12 +326,10 @@ internal static partial class PrintEngineCalls
             if (calculated.Count >= 1_000) calculated.Clear();
             if (given.Length < 1_000) calculated[known] = value;
         }
-        if (value is not Failed failed) return value;
-        print.Failures.TryAdd(failed.Message, true);
-        return null;
+        return value;
     }
 
-    private sealed record Failed(string Message);
+    private sealed record Failed(string Message, string? Condition, bool NativeError);
 
     /// <summary>What the calls of one print keep. No value of a record outlives it.</summary>
     internal sealed class Print : IDisposable
@@ -380,8 +397,8 @@ internal static partial class PrintEngineCalls
         var answer = print.Evaluate(source, row);
         // ToNumber of a word has no value, as on a record before the print.
         if (source.Kind != 3 && answer.Error?.EndsWith("string is not numeric", StringComparison.Ordinal) == true) return Empty();
-        // The field shows what else is wrong, as it shows a function that the report engine does not know.
-        if (answer.Error != null) return source.Kind == 3 ? new Failed($"A condition has no value: {answer.Error.TrimEnd('.')}. The condition is: {source.Shown}") : answer.Error;
+        // Keep failures distinct from successful strings with the same text.
+        if (answer.Error != null) return new Failed(answer.Error, source.Shown, answer.NativeError);
         return answer.Value.ValueKind switch
         {
             JsonValueKind.Number => source.Kind == 2 ? answer.Value.GetDecimal() : answer.Value.GetDouble(),

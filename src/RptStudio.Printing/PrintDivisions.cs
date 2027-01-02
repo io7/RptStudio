@@ -13,7 +13,8 @@ namespace RptStudio.Printing;
 // the placed formula. The page that prints it then reports the formula, as for one evaluated for each record.
 internal sealed partial class PrintDivisions : IDisposable
 {
-    internal const string Message = ": Division by zero.";
+    internal const string Reason = "Division by zero.";
+    internal const string Message = ": " + Reason;
     private readonly List<(ReportDefinition Report, FormulaField Field)> fields = [];
     private readonly List<(Section Section, FieldObject Marker, ReportObject? Owner)> markers = [];
 
@@ -111,7 +112,15 @@ internal sealed partial class PrintDivisions : IDisposable
         {
             if (conditions.TryGetValue(name, out var known)) return known;
             conditions.Add(name, null);
-            if (!checks.TryGetValue(name, out var check) || check.Error != null || check.ZeroDivision is not { } own) return null;
+            if (!checks.TryGetValue(name, out var check) || check.Error != null) return null;
+            if (check.ZeroDivision is not { } own)
+            {
+                // A local assignment or loop cannot be expressed as a separate divisor test.
+                // Ask the same call at this placement, inside any guard from the caller.
+                if (!check.ZeroDivisor || !check.References.Any(r => r.Summary != null)) return null;
+                var field = report.Fields.OfType<FormulaField>().FirstOrDefault(f => f.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+                return conditions[name] = field == null ? null : PrintEngineCalls.DivisionCondition(field.FormulaText);
+            }
             bool found = check.ZeroDivisor;
             string text = NestedFormula().Replace(own, match =>
             {
