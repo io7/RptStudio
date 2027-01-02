@@ -92,6 +92,9 @@ internal sealed class TemplateGroup
     [DataMember] public bool CanSetOrder { get; set; }
     // The N of a stored Top N or Bottom N that can change in place. Null for every other group.
     [DataMember] public int? EditableRankCount { get; set; }
+    // The summed field that can rank an unranked group. Null when the group cannot get a ranking.
+    [DataMember] public string? RankField { get; set; }
+    [DataMember] public bool CanRemoveRank { get; set; }
     [DataMember] public string[]? NamedGroupOperators { get; set; }
     [DataMember] public TemplateGroupOrderDetails? OrderDetails { get; set; }
     [DataMember] public bool CanEditInterval { get; set; }
