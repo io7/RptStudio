@@ -149,6 +149,47 @@ public sealed class CrossTabLevelTests
     }
 
     [Fact]
+    public async Task IntegerQuantitiesKeepTheirDatabaseSlotAndProduceNumericTotals()
+    {
+        var blank = ReportDocument.Open(ReportDocument.CreateFromTable("Stock", [
+            new("Depot", TableColumnType.Text), new("Bin", TableColumnType.Text),
+            new("Pieces", TableColumnType.Integer), new("Weight", TableColumnType.Number)]));
+        Assert.Equal(["Stock.Weight", "Stock.Pieces"], blank.Layout.CrossTabFields!.Numbers);
+        var inserted = blank.InsertCrossTab(new("", Header(blank), "", 0, 0, ["Stock.Depot"], ["Stock.Bin"], "Stock.Pieces"));
+        var doc = ReportDocument.Open(inserted);
+        var grid = Grid(doc).CrossTab!;
+        Assert.Null(grid.SummaryError);
+        Assert.Equal("Sum of Stock.Pieces", Assert.Single(grid.Measures).Label);
+        Assert.Equal(inserted, doc.SaveDesign(new()));
+
+        // The summary body is shared with a group sum. Only the owner follows it in tag 127.
+        var entry = Assert.Single(TslvReader.ReadAll(Design(doc)), r => r.Tag == 127);
+        var group = NativeGroupRecords.Summary(new("Stock.Pieces", 2) { NativeType = new(4, 4, 4) }, 0, GroupSummaryFunction.Sum);
+        Assert.Equal(Assert.Single(TslvReader.ReadAll(group)).Data[..^4], entry.Data[..^4]);
+
+        var data = JsonSerializer.Deserialize<JsonElement>("""
+            [{"Depot":"East","Bin":"A","Pieces":8,"Weight":50},
+             {"Depot":"East","Bin":"A","Pieces":-3,"Weight":60},
+             {"Depot":"East","Bin":"B","Pieces":4,"Weight":70},
+             {"Depot":"West","Bin":"A","Pieces":6,"Weight":80}]
+            """);
+        Assert.Equal(["Stock.Depot | A | B | Total", "East | 5.00 | 4.00 | 9.00", "West | 6.00 | 0.00 | 6.00",
+            "Total | 11.00 | 4.00 | 15.00"], Preview(doc, data));
+        var printed = await PrintedReport.RenderAsync(inserted, data);
+        Assert.Empty(printed.Warnings);
+        Assert.Equal(["A B Total", "East 5.00 4.00 9.00", "West 6.00 0.00 6.00", "Total 11.00 4.00 15.00"],
+            Lines(printed.Pdf, 1));
+
+        var counted = Change(doc, ("SummarizedField", "Stock.Bin"), ("SummaryCalculation", "Count"));
+        var average = Change(counted, ("SummarizedField", "Stock.Pieces"), ("SummaryCalculation", "Average"));
+        Assert.Equal("Total | 3.67 | 4.00 | 3.75", Preview(average, data)[^1]);
+        var printAverage = await PrintedReport.RenderAsync(average.SaveDesign(new()), data);
+        Assert.Empty(printAverage.Warnings);
+        Assert.Equal("Total 3.67 4.00 3.75", Lines(printAverage.Pdf, 1)[^1]);
+        Assert.Equal(Design(doc), Design(Change(average, ("SummaryCalculation", "Sum"))));
+    }
+
+    [Fact]
     public async Task ThePdfPrintsTheSameNumbersAndKeepsEachYearOnOneSheet()
     {
         var doc = Insert();
