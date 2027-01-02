@@ -13,7 +13,7 @@ internal static class PrintChartText
     {
         if (layout == null) return rdl;
         var charts = layout.Sections.SelectMany(section => section.Objects).Where(obj => obj.Chart != null).ToArray();
-        if (!charts.Any(obj => obj.Chart is { } c && (c.Subtitle.Length > 0 || c.Footnote.Length > 0 ||
+        if (!charts.Any(obj => obj.Chart is { } c && (ChartTypes.NotPrinted.Contains(c.Family) || c.Subtitle.Length > 0 || c.Footnote.Length > 0 ||
             c.Title.StartsWith('=') || c.CategoryAxis.StartsWith('=') || c.ValueAxis.StartsWith('=')))) return rdl;
         var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
         XNamespace ns = doc.Root!.Name.Namespace;
@@ -44,10 +44,11 @@ internal static class PrintChartText
                 caption.Value = Literal(caption.Value);
                 changed = true;
             }
-            if (chart.Subtitle.Length == 0 && chart.Footnote.Length == 0 || obj.Bounds.Width <= 0 || obj.Bounds.Height <= 0) continue;
+            bool omit = ChartTypes.NotPrinted.Contains(chart.Family);
+            if (!omit && (chart.Subtitle.Length == 0 && chart.Footnote.Length == 0 || obj.Bounds.Width <= 0 || obj.Bounds.Height <= 0)) continue;
 
             var items = new XElement(ns + "ReportItems");
-            var frame = new XElement(ns + "Rectangle", new XAttribute("Name", NewName()));
+            var frame = new XElement(ns + (omit ? "Textbox" : "Rectangle"), new XAttribute("Name", NewName()));
             // A table cell supplies its own outer rectangle. Free placements carry their
             // position, dimensions, layer and visibility on the new frame.
             foreach (var attr in region.Elements().Where(e => e.Name.LocalName is "Left" or "Top" or "Width" or "Height" or "ZIndex" or "Visibility").ToArray())
@@ -56,6 +57,14 @@ internal static class PrintChartText
                 frame.Add(attr);
             }
             region.ReplaceWith(frame);
+            // Leave a blank box instead of drawing substitute columns. Keeping the chart
+            // through conversion preserves its table dependencies and section height.
+            if (omit)
+            {
+                frame.Add(new XElement(ns + "CanGrow", "false"), new XElement(ns + "Value", "=\"\""));
+                changed = true;
+                continue;
+            }
             frame.Add(items);
             string width = frame.Element(ns + "Width")?.Value ?? Points(obj.Bounds.Width / 20d);
             double height = obj.Bounds.Height / 20d, top = 0, bottom = height;
