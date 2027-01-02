@@ -44,6 +44,8 @@ internal sealed partial class PrintCrossTabFormats : IDisposable
     private sealed record Conditional(ReportLayout Layout, CellFont Literal, List<FormulaEngine.Rule> Rules, DecimalFormat? Decimal, TemporalFormat? Temporal = null)
     {
         internal Dictionary<(object? Value, int Row), (CellFont Font, object? Display)> Evaluated { get; } = [];
+        // Set for a heading, whose value is a group's field: how the formula engine takes a date of that field.
+        internal string? HeadingDateFormat { get; init; }
     }
 
     private sealed record CellFont(string Family, double Points, bool Bold, bool Italic, bool Underline, bool Strikeout, string Color, string Vertical = "Top", string Horizontal = "General")
@@ -312,6 +314,7 @@ internal sealed partial class PrintCrossTabFormats : IDisposable
                 .Where(g => RdlConverter.SubreportRdlName("", g.Name) == name).Take(2).ToArray();
             changed |= PrintCrossTabSubtotals.Apply(matches[0], grid, model is [var one] ? one : null);
             changed |= active.RewriteGrid(matches[0], grid, fields, layout, definition.Sections[section.FileIndex], looks);
+            changed |= active.AlignHeadings(matches[0], grid, fields, layout, definition.Sections[section.FileIndex]);
             if (looks != null) changed |= PlaceHeadings(matches[0], grid, fields, model is [var headed] ? headed : null, looks);
         }
         return changed ? document.ToString(SaveOptions.DisableFormatting) : rdl;
@@ -442,6 +445,41 @@ internal sealed partial class PrintCrossTabFormats : IDisposable
                 bool missing = key == "TextDecoration" && normal == Literal("LineThrough") || key == "VerticalAlign" && normal != Literal("Top");
                 if (expression == normal && !normal.StartsWith(RdlType, StringComparison.Ordinal) && !existingFormatDiffers && !missing) continue;
                 (key == "Value" ? box : style).SetElementValue(ns + key, "=" + expression);
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+    // The heading of each level has a box of its own, which already has the stored alignment. Its formula reads the
+    // group's value as CurrentFieldValue, and a field from the same record as the formulas of the values.
+    private bool AlignHeadings(XElement matrix, CrossTabDefinition grid, Dictionary<int, LayoutObject> fields, ReportLayout layout, Section section)
+    {
+        XNamespace ns = matrix.Name.Namespace;
+        bool changed = false;
+        foreach (string kind in new[] { "Column", "Row" })
+        {
+            var axes = kind == "Column" ? grid.Columns : grid.Rows;
+            var groups = matrix.Element(ns + kind + "Groupings")?.Elements(ns + kind + "Grouping")
+                .Select(g => g.Element(ns + "Dynamic" + kind + "s")).OfType<XElement>().ToArray() ?? [];
+            for (int level = 0; level < groups.Length && level < axes.Count; level++)
+            {
+                if (!grid.Labels.TryGetValue((kind == "Column", level + 1, false), out int index) ||
+                    fields.GetValueOrDefault(index) is not { Kind: "Field" } heading ||
+                    heading.AppliedFormatRules.FirstOrDefault(r => r.Property == "Alignment") is not { } rule ||
+                    groups[level].Element(ns + "ReportItems")?.Element(ns + "Textbox") is not { } box ||
+                    box.Element(ns + "Value")?.Value is not ['=', .. var value]) continue;
+                var style = box.Element(ns + "Style");
+                if (style == null) box.Add(style = new XElement(ns + "Style"));
+                var stored = new CellFont("Arial", 10, false, false, false, false, "#000000", Horizontal: style.Element(ns + "TextAlign")?.Value ?? "General");
+                int condition = conditions.Count;
+                conditions.Add(new(layout, stored, [new(rule.Property, rule.Expression, "RptStudioMatrixValue")], null)
+                {
+                    HeadingDateFormat = layout.Inputs?.DateFormat(axes[level].Field) ?? (axes[level].IsDate ? "yyyy-MM-dd" : "yyyy-MM-dd HH:mm:ss")
+                });
+                // A heading is outside the groups of the other axis, and every row of a group band has the band's record.
+                string input = RecordInput(matrix, section, layout, null);
+                style.SetElementValue(ns + "TextAlign", $"={RdlType}.Value({condition}, {value}, {input}, {Literal("TextAlign")})");
                 changed = true;
             }
         }
@@ -653,7 +691,13 @@ internal sealed partial class PrintCrossTabFormats : IDisposable
         bool inSubreport = active.opened.TryGetValue(layout, out var own);
         if (!inSubreport)
             foreach (var (name, value) in active.parameters) input["?" + name] = value;
-        input["RptStudioMatrixValue"] = summary is DBNull ? null : summary;
+        input["RptStudioMatrixValue"] = summary switch
+        {
+            // The matrix engine represents a database null in a numeric field as NaN.
+            DBNull or double.NaN or float.NaN => null,
+            DateTime date when condition.HeadingDateFormat is { } format => new { date = date.ToString(format, CultureInfo.InvariantCulture) },
+            _ => summary
+        };
         var data = JsonSerializer.SerializeToElement(input);
         var results = condition.Rules.Count == 0
             ? new Dictionary<string, FormulaEngine.Answer>()
@@ -759,8 +803,8 @@ internal sealed partial class PrintCrossTabFormats : IDisposable
                     "FontName" => font with { Family = text }, "FontSize" => font with { Points = double.Parse(text, CultureInfo.InvariantCulture) },
                     "Underline" => font with { Underline = text == "true" }, "Strikeout" => font with { Strikeout = text == "true" },
                     "FontColor" => font with { Color = text }, "VerticalAlignment" => font with { Vertical = text },
-                    // A summary with the default alignment prints at the right of its cell.
-                    "Alignment" => font with { Horizontal = text switch { "General" => "Right", "Justify" => "Justified", _ => text } }, _ => font,
+                    // A summary with the default alignment prints at the right of its cell. A heading keeps the default of its type.
+                    "Alignment" => font with { Horizontal = text switch { "General" when condition.HeadingDateFormat == null => "Right", "Justify" => "Justified", _ => text } }, _ => font,
                 };
             }
         }
