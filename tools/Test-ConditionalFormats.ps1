@@ -120,25 +120,17 @@ function Test-ConditionalFormats([string]$template, [string]$dataFile) {
     (Editor-Control 'RptStudioPrintTextSection').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
     $p1Text = Wait-For {
         $value = (Editor-Control 'RptStudioPrintText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
-        if ($value.Contains('Apex Freight')) { $value }
-    } 'Apex Freight page 1'
-    if ((Editor-Control 'RptStudioPrintPosition').Current.Name -ne 'Page 1 of 2') { throw 'Unexpected page count for conditional format preview.' }
-    Invoke-EditorButton 'RptStudioPrintNext'
-    $p2Text = Wait-For {
-        $value = (Editor-Control 'RptStudioPrintText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
-        if ($value.Contains('Beacon Line')) { $value }
-    } 'Beacon Line page 2'
+        if ($value.Contains('Apex Freight') -and $value.Contains('Beacon Line')) { $value }
+    } 'both carriers in print preview'
+    if ((Editor-Control 'RptStudioPrintPosition').Current.Name -ne 'Page 1 of 1') { throw 'Unexpected page count for conditional format preview.' }
     $pdfPath = [IO.Path]::ChangeExtension($file, '.pdf')
-    Assert-ExportedPages $pdfPath @{ 1 = $p1Text; 2 = $p2Text } {
+    Assert-ExportedPages $pdfPath @{ 1 = $p1Text } {
         param($page)
-        if ($page.Number -eq 1) { Assert-ConditionalColorPage $page 813 @(220, 235, 255) @(0, 0, 255) }
-        else {
-            # One matching scorecard per carrier puts the Beacon header after one Apex detail row.
-            if ($page.Text -cnotmatch '(?s)Claims:\s*40\.00\s+Beacon Line.*?Claims:\s*5\.00\b') {
-                throw 'Expected separate Apex and Beacon claim totals.'
-            }
-            Assert-ConditionalColorPage $page 88 @(255, 250, 200) @(0, 128, 0)
+        if ($page.Text -cnotmatch '(?s)Apex Freight.*?Claims:\s*40\.00\s+Beacon Line.*?Claims:\s*5\.00\b') {
+            throw 'Expected separate Apex and Beacon claim totals.'
         }
+        Assert-ConditionalColorPage $page 604 @(220, 235, 255) @(0, 0, 255)
+        Assert-ConditionalColorPage $page 648 @(255, 250, 200) @(0, 128, 0)
     }
     Invoke-EditorButton 'RptStudioPrintClose'
     Close-Report $file

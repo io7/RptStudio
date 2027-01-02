@@ -52,6 +52,33 @@ public sealed class ChartWarningTests
         });
     }
 
+    // The two headers occupy 544.1 points below the half-inch margin. The masthead
+    // belongs at the top of that space. The column headings follow both sections.
+    [Theory, InvariantCulture]
+    [InlineData("CarrierScorecard.rpt")]
+    [InlineData("ConditionalFormatDialects.rpt")]
+    public async Task OmittingRadarAndGaugeKeepsTheMastheadAndBothNativeHeaderHeights(string fixture)
+    {
+        var file = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, fixture));
+        var layout = ReportDocument.Open(file).Layout;
+        var headers = layout.Sections.Where(s => s.Name == "Report header").ToArray();
+        Assert.Equal(new[] { 7682, 3200 }, headers.Select(h => h.HeightTwips));
+        double columnTop = 36 + headers.Sum(s => s.HeightTwips) / 20d;
+        double firstGroup = columnTop + layout.Sections.Single(s => s.Name == "Page header").HeightTwips / 20d;
+        var rows = JsonSerializer.Deserialize<JsonElement>(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "CarrierScorecard.json")));
+        var result = await PrintedReport.RenderAsync(file, rows);
+        Assert.Equal(ScorecardWarnings.Order(), result.Warnings.Order());
+        using var pdf = PdfDocument.Open(result.Pdf);
+        var page = Assert.Single(pdf.GetPages());
+        Assert.Single(page.GetImages()); // The logo, without two substitute column charts.
+        var words = page.GetWords().ToArray();
+        double Top(string text) => (double)page.Height - words.Single(w => w.Text == text).BoundingBox.Top;
+        Assert.InRange(Top("MERIDIAN"), 36, 45);
+        Assert.InRange(Top("Period"), columnTop - 1, columnTop + 7);
+        Assert.InRange(Top("Apex"), firstGroup - 1, firstGroup + 8);
+        Assert.InRange(Top("Beacon") - Top("Apex"), 43, 45);
+    }
+
     [Theory]
     [InlineData(SectionType.GroupHeader)]
     [InlineData(SectionType.Details)]
