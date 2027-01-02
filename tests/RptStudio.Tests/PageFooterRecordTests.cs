@@ -357,6 +357,8 @@ public sealed class PageFooterRecordTests
     [Theory]
     [InlineData("count")]
     [InlineData("growing count")]
+    [InlineData("pages")]
+    [InlineData("text that grows")]
     [InlineData("text with room")]
     public async Task AFooterObjectHiddenByARecordFollowsEachFullPage(string probe)
     {
@@ -369,7 +371,8 @@ public sealed class PageFooterRecordTests
         {
             string amount = (shown[i].Last * 10).ToString("#,##0.00", CultureInfo.InvariantCulture);
             Assert.Equal($"{Label} {amount}", hidden[i].Text);
-            if (probe == "text with room") Assert.Equal($"{Label} Notice1 {amount} Notice2 Notice3", shown[i].Text);
+            if (probe is "text with room" or "text that grows") Assert.Equal($"{Label} Notice1 {amount} Notice2 Notice3", shown[i].Text);
+            else if (probe == "pages") Assert.Equal($"{Label} Page {i + 1} of {shown.Length} {amount}", shown[i].Text);
             else Assert.Contains(shown[i].Text, new[] { $"{Label} {shown.Length} {amount}", $"{Label} {shown.Length}.00 {amount}" });
         }
         for (int page = 0; page < shown.Length; page++)
@@ -379,6 +382,24 @@ public sealed class PageFooterRecordTests
                     Formula: FormattableString.Invariant($"{{customer.credit_limit}} {comparison} {shown[page].Last * 10}"), Syntax: "Crystal"));
                 Assert.Equal(shown.Select((f, i) => i == page == (comparison == "=") ? hidden[i] : f), await Feet(rule, 125));
             }
+    }
+
+    [Theory]
+    [InlineData("pages", "=")]
+    [InlineData("pages", "<>")]
+    [InlineData("text that grows", "=")]
+    [InlineData("text that grows", "<>")]
+    public async Task AFieldControlsTheFooterAtAForcedBreak(string kind, string comparison)
+    {
+        byte[] plain = Break(WithProbe(kind), "Details", "NewPageAfter", "{customer.credit_limit} = 40");
+        var shown = await Feet(plain, 9);
+        var hidden = await Feet(Format(plain, "FootProbe", new PropertyEdit("Suppress", "true")), 9);
+        Assert.Equal(2, shown.Length);
+        Assert.Equal(2, hidden.Length);
+        Assert.All(shown, f => Assert.Contains(kind == "pages" ? "of 2" : "Notice3", f.Text));
+        Assert.All(hidden, f => Assert.DoesNotContain(kind == "pages" ? "of 2" : "Notice3", f.Text));
+        byte[] conditional = Format(plain, "FootProbe", new PropertyEdit("Suppress", Formula: $"{{customer.credit_limit}} {comparison} 40", Syntax: "Crystal"));
+        Assert.Equal(comparison == "=" ? new[] { hidden[0], shown[1] } : [shown[0], hidden[1]], await Feet(conditional, 9));
     }
 
     // The first and last row of a page, and its footer: the words on the line of the label, then those below it.
@@ -406,6 +427,9 @@ public sealed class PageFooterRecordTests
     {
         byte[] report = Report("field", 0);
         int band = Section(report, "Page footer");
+        if (probe == "pages")
+            return ReportDocument.Open(report).InsertControl(new("", band, "Field", "FootProbe", new(4000, 0, 2200, 200))
+                { BindingKind = "Special", Binding = "Page N of M" });
         report = ReportDocument.Open(report).InsertControl(probe.EndsWith("count", StringComparison.Ordinal)
             ? new("", band, "Field", "FootProbe", new(4000, 0, 1400, 200)) { BindingKind = "Special", Binding = "Total Page Count" }
             : new("", band, "Text", "FootProbe", new(4000, 0, 1000, probe == "text with room" ? 800 : 200), "Notice1 Notice2 Notice3"));

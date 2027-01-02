@@ -152,6 +152,12 @@ internal sealed partial class PrintVariables
     private const string PageNofM = "=\"Page \" & Globals!PageNumber & \" of \" & Globals!TotalPages";
     private const char PageMark = '\uE0F1', CountMark = '\uE0F2', EndMark = '\uE0F3';
 
+    // The page-footer pass can take over a masked Page N of M, but not a bookmark
+    // carrying a decoration, a formula error or any other payload after the end mark.
+    internal bool IsPlainPageLabel(string bookmark) =>
+        pageLabel != null && bookmark.StartsWith($"=\"{pageLabel}|\"", StringComparison.Ordinal) &&
+        bookmark.EndsWith($" & \"{EndMark}\" & \"\"", StringComparison.Ordinal);
+
     // A page number or count that is the whole value or one part of a joined text.
     [GeneratedRegex(@"(?<=^=?|& |Replace\(CStr\()Globals!(?:TotalPages|PageNumber)(?=\)| &|$)")]
     private static partial Regex JoinedPages();

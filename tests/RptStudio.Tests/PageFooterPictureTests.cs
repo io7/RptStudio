@@ -34,6 +34,23 @@ public sealed class PageFooterPictureTests
         Assert.Equal([new Foot("1-4", Text(field, 4), "Row04"), new Foot("5-9", Text(field, 9), "Row09")],
             await Feet(Break(Report(field), property, row), Rows()));
 
+    [Theory]
+    [InlineData(4, "", " Page 2 of 2")]
+    [InlineData(9, " Page 1 of 2", "")]
+    public async Task ThePageCountAndPictureUseTheSameRecord(int hide, string first, string second)
+    {
+        byte[] report = Report(true);
+        int band = Section(report, Band);
+        report = ReportDocument.Open(report).InsertControl(new("", band, "Field", "Pages", new(7600, 120, 2000, 240))
+            { BindingKind = "Special", Binding = "Page N of M" });
+        var doc = ReportDocument.Open(report);
+        var counter = doc.Layout.Sections[band].Objects.Single(o => o.Name == "Pages");
+        report = doc.SetObjectFormat(new(new FormatTarget("", counter.FormatIndex!.Value),
+            [new PropertyEdit("Suppress", Formula: $"{{product.name}} = \"Row{hide:D2}\"", Syntax: "Crystal")]));
+        Assert.Equal([new Foot("1-4", Text(true, 4) + first, "Row04"), new Foot("5-9", Text(true, 9) + second, "Row09")],
+            await Feet(Break(report, "NewPageAfter", 4), Rows()));
+    }
+
     // A picture may be the background of a text label. Finding the letters in the
     // PDF is not enough if the image was painted on top of them.
     [Theory]

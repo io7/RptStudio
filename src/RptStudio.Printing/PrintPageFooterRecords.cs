@@ -471,12 +471,16 @@ internal sealed partial class PrintPageFooterRecords
             string value = Expression(box, "Value"), mask = $"=IIF({hidden}, Nothing, ";
             if (!value.StartsWith(mask, StringComparison.Ordinal) || !value.EndsWith(')')) return false;
             string counter = value[mask.Length..^1];
+            var bookmark = box.Element(ns + "Bookmark");
+            if (bookmark != null && variables?.IsPlainPageLabel(bookmark.Value) != true) return false;
             if (counter is not ("Globals!PageNumber" or "Globals!TotalPages" or "\"Page \" & Globals!PageNumber & \" of \" & Globals!TotalPages") ||
-                box.Element(ns + "Bookmark") != null || box.Element(ns + "Style")?.Descendants().Any(e => e.Value.StartsWith('=')) == true) return false;
+                box.Element(ns + "Style")?.Descendants().Any(e => e.Value.StartsWith('=')) == true) return false;
             var copy = Unseen(box, "P" + Number(id), null);
             copy.Element(ns + "Action")?.Remove();
             copy.SetElementValue(ns + "Value", "=" + counter);
-            return AddToHeader([copy]);
+            if (!AddToHeader([copy])) return false;
+            bookmark?.Remove();
+            return true;
         }
 
         // A page number for each page, from copies in a page header of no height.
