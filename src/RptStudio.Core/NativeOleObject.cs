@@ -107,7 +107,7 @@ internal sealed record NativeOleObject(bool Linked, string? Type, string? Source
             data.Take(20); // Index, flags, a reserved field and the extent
             var picture = data.Take(data.Int32());
             if (data.Failed || picture.Length == 0) { problem ??= PictureResource.Damaged; continue; }
-            var (bitmap, wrong) = Draw(format, picture);
+            var (bitmap, wrong) = Draw(format, picture, read);
             problem ??= wrong;
             if (bitmap == null) continue;
             problem = null;
@@ -116,14 +116,15 @@ internal sealed record NativeOleObject(bool Linked, string? Type, string? Source
         return null;
     }
 
-    private static (byte[]? Bitmap, string? Problem) Draw(int format, ReadOnlySpan<byte> picture)
+    // The bytes that were read for the object so far count against the picture budget, whether it gets a picture or not.
+    private static (byte[]? Bitmap, string? Problem) Draw(int format, ReadOnlySpan<byte> picture, int read)
     {
         const int metafile = 3, dib = 8, enhancedMetafile = 14; // Clipboard formats
         if (format == metafile)
         {
             var placed = Bitmaps(picture, out int width, out int height);
             // Windows can still print a metafile that is refused here, so the problem stays the same whatever the reason.
-            if (placed.Count > 1) return Compose(picture, placed, width, height) is { } composed ? (composed, null) : (null, PictureResource.Metafile);
+            if (placed.Count > 1) return Compose(picture, placed, width, height, read) is { } composed ? (composed, null) : (null, PictureResource.Metafile);
             // A single picture has to fill the whole window.
             if (placed.Count == 0 || placed[0] is var only && (only.X, only.Y, only.Width, only.Height) != (0, 0, width, height))
                 return (null, PictureResource.Metafile);
@@ -193,8 +194,8 @@ internal sealed record NativeOleObject(bool Linked, string? Type, string? Source
 
     // Draws the bitmaps in their stored order, as a PNG file that is transparent where the metafile draws nothing. The result has
     // the smallest grid on which each stored pixel covers a whole number of pixels, so that nothing is resampled or moved.
-    // Null when that grid is too large or a bitmap is damaged, compressed or translucent.
-    private static byte[]? Compose(ReadOnlySpan<byte> metafile, List<PlacedBitmap> placed, int windowWidth, int windowHeight)
+    // Null when that grid is too large, a bitmap is damaged, compressed or translucent, or the data URL is longer than the budget.
+    private static byte[]? Compose(ReadOnlySpan<byte> metafile, List<PlacedBitmap> placed, int windowWidth, int windowHeight, int budget)
     {
         // No stored bitmap has more than eight pixels in a byte. A few bytes cannot ask for a large picture here either.
         long limit = Math.Min(MaxComposed, 8L * metafile.Length), width = 1, height = 1, drawn = 0;
@@ -233,8 +234,9 @@ internal sealed record NativeOleObject(bool Linked, string? Type, string? Source
             }
         }
         using var png = canvas.Encode(SKEncodedImageFormat.Png, 100);
-        // The pictures of a report share one budget. Composing must not use up what its other pictures need.
-        if (png == null || png.Size > metafile.Length / 4 * 5L) return null;
+        // The pictures of a report share one budget, and it counts the data URL. A composed picture that costs no more than
+        // the bytes that were read for it leaves the other pictures what they had without it.
+        if (png == null || PictureResource.PngUrlLength(png.Size) > budget) return null;
         byte[] composed = png.ToArray();
         return PictureResource.Check(composed) == null ? composed : null;
     }

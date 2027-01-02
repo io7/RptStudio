@@ -15,6 +15,10 @@ public sealed record PictureResource(string? DataUrl, bool IsOle)
         BadMetafile = "has a stored Windows metafile that RptStudio cannot draw";
     // A 600 dpi letter-size scan has 34 million pixels. A few bytes can claim any number of them.
     internal const long MaxPixels = 64L * 1024 * 1024;
+    private const string PngPrefix = "data:image/png;base64,";
+
+    /// <summary>The length of the data URL of a PNG file with this many bytes.</summary>
+    internal static long PngUrlLength(long bytes) => PngPrefix.Length + (bytes + 2) / 3 * 4;
 
     internal (int Width, int Height, int DpiX, int DpiY)? Size { get; init; }
 
@@ -133,7 +137,7 @@ public sealed record PictureResource(string? DataUrl, bool IsOle)
             var png = size.HasValue ? TransparentBitmapPreview(bytes!) : null;
             // A smaller preview must not lower the original picture budget.
             string prefix = $"data:{mime};base64,";
-            var url = (png == null ? prefix : "data:image/png;base64,") + Convert.ToBase64String(png ?? bytes!);
+            var url = (png == null ? prefix : PngPrefix) + Convert.ToBase64String(png ?? bytes!);
             return new(url, isOle)
             {
                 Size = size, TransparentPng = png, StoredMimeType = mime, Ole = ole, IsPictureAlone = alone && type != Guid.Empty && size.HasValue,

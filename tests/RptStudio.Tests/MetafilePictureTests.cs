@@ -1,4 +1,5 @@
 using System.Text.Json;
+using OpenMcdf;
 using RptStudio.Core;
 using RptStudio.Printing;
 using SkiaSharp;
@@ -174,5 +175,63 @@ public sealed class MetafilePictureTests
         using (var image = Composed(Metafile(Window(36, 36), cover, dot)))
             Assert.Equal((36, 36, new SKColor(24, 151, 64), new SKColor(216, 31, 40)), (image.Width, image.Height, image.GetPixel(1, 1), image.GetPixel(35, 35)));
         Assert.Equal(PictureResource.Metafile, Picture(Metafile(Window(36, 36), cover, cover, cover, dot)).Problem);
+    }
+
+    // Two strips, one above the other. Each color byte is one of this many values, the same ones in every run.
+    private static byte[] Strips(int width, int height, int values)
+    {
+        var random = new Random(8235);
+        byte[] Strip()
+        {
+            byte[] dib = Dib(width, height, (0, 0, 0));
+            for (int at = 40; at < dib.Length; at++) dib[at] = (byte)random.Next(values);
+            return dib;
+        }
+        return Metafile(Window(width, height * 2), Draw(Strip(), 0, 0, width, height), Draw(Strip(), 0, height, width, height));
+    }
+
+    // Noise does not compress, and a data URL is a third longer than its picture.
+    [Theory]
+    [InlineData(1, true)]
+    [InlineData(2, true)]
+    [InlineData(256, false)]
+    public void AComposedPictureCostsNoMoreThanTheBytesReadForIt(int values, bool drawn)
+    {
+        byte[] presentation = Presentation(3, Strips(200, 100, values));
+        using var memory = new MemoryStream();
+        using var root = RootStorage.Create(memory);
+        Add(root, "\u0002OlePres000", presentation);
+        var picture = PictureResource.Read(root, 1 << 20);
+        Assert.Equal((drawn, drawn ? null : PictureResource.Metafile), (picture.DataUrl != null, picture.Problem));
+        Assert.Equal(presentation.Length, picture.BudgetLength);
+        Assert.InRange(picture.DataUrl?.Length ?? 0, 0, presentation.Length);
+    }
+
+    // Entries of a damaged file can name the same sectors, so its pictures can be larger together than the file.
+    // These four need 23 MB of the 32 MiB as metafiles, and their data URLs would need about 35 MB.
+    [Fact]
+    public void NoisyMetafilesDoNotStopAReportFromOpening()
+    {
+        const string name = "\u0002OlePres000";
+        byte[] noisy = Presentation(3, Strips(1300, 744, 256)), small = Presentation(8, Dib(60, 60, Red));
+        byte[] report = Create([.. Enumerable.Range(0, 4).Select(i =>
+            ("Sheet " + i, (Action<Storage>)(s => Embedded(s, "Invented drawing", i == 0 ? noisy : small))))]);
+        var (start, length) = (0, 0);
+        for (int i = 0; i < 4; i++)
+            ChangeEntry(report, name, i, (file, at) =>
+            {
+                if (BitConverter.ToInt32(file, at + 120) is var size && size > length) (start, length) = (BitConverter.ToInt32(file, at + 116), size);
+            });
+        Assert.Equal(noisy.Length, length);
+        for (int i = 0; i < 4; i++)
+            report = ChangeEntry(report, name, i, (file, at) =>
+            {
+                I32(start).CopyTo(file, at + 116);
+                I32(length).CopyTo(file, at + 120);
+            });
+
+        var pictures = ReportDocument.Open(report).Layout.Pictures;
+        Assert.Equal(4, pictures.Count);
+        Assert.All(pictures.Values, p => Assert.Equal((null, PictureResource.Metafile), (p.DataUrl, p.Problem)));
     }
 }
