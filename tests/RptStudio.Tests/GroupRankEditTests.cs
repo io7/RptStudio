@@ -236,6 +236,30 @@ public sealed class GroupRankEditTests
         AssertRankRefused(ReplaceContents(report, "", stored => ContentsCodec.Encode(payload, stored)));
     }
 
+    [Fact]
+    public void ASecondOwnerBeforeTheFooterPreventsRankChanges()
+    {
+        var design = Rank(Report(false), 3);
+        var file = ReplaceContents(design, "", stored =>
+        {
+            var payload = ContentsCodec.Decode(stored);
+            var records = TslvReader.ReadAll(payload);
+            int pair = records.FindIndex(r => r.Tag == 136);
+            int footer = records.FindIndex(pair, r => r.Tag == 153);
+            int start = records.FindLastIndex(footer, r => r.Tag == 138);
+            // A second area-pair code assigns the footer to a nonexistent group.
+            var owner = NativeControlWriter.Frame(155, [3, 0, 1]);
+            int at = records[start].StreamOffset;
+            return ContentsCodec.Encode([.. payload[..at], .. owner, .. payload[at..]], stored);
+        });
+
+        var doc = ReportDocument.Open(file);
+        Assert.Contains(doc.Layout.Sections, s => s.Name == "Group header 0");
+        Assert.Contains(doc.Layout.Sections, s => s.Name == "Group footer 1");
+        AssertRankRefused(file);
+        Assert.Equal(file, doc.SaveDesign(new()));
+    }
+
     private static void AssertRankRefused(byte[] report)
     {
         var doc = ReportDocument.Open(report);

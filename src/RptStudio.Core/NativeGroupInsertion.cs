@@ -192,13 +192,16 @@ internal sealed class NativeGroupInsertion
                     if (pair != 0) return false;
                     if (r.Tag == 136)
                     {
-                        if (i >= detailStart || records[i + 1] is not { Tag: 155, Data.Length: 3 } owner ||
+                        if (i >= detailStart || i + 1 >= records.Count || records[i + 1] is not { Tag: 155, Data.Length: 3 } owner ||
                             owner.Data[0] != 3 || Word(owner.Data, 1) != groups) return false;
                         groups++;
                         groupCondition = false;
                     }
                     pair = r.Tag;
                     break;
+                // A second owner can assign the footer to a different group.
+                case 155 when pair == 136 && records[i - 1].Tag != 136:
+                    return false;
                 case 131 or 133 or 135 or 137:
                     if (r.Tag != pair + 1 || remaining != -1 || (pair == 136 && !groupCondition)) return false;
                     pair = 0;
