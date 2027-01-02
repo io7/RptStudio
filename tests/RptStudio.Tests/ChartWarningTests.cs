@@ -4,6 +4,7 @@ using Majorsilence.Crystal.Parser.Chunks;
 using OpenMcdf;
 using RptStudio.Core;
 using RptStudio.Printing;
+using UglyToad.PdfPig;
 using Xunit;
 using static RptStudio.Core.NativeControlWriter;
 using static RptStudio.Tests.ChartAuthoringTests;
@@ -105,6 +106,8 @@ public sealed class ChartWarningTests
         var printed = await PrintedReport.RenderAsync(bytes, data);
         if (onDemand) Assert.Empty(printed.Warnings);
         else Assert.Contains("SalesChart", Assert.Single(printed.Warnings));
+        using var pdf = PdfDocument.Open(printed.Pdf);
+        Assert.Empty(pdf.GetPages().SelectMany(p => p.GetImages()));
     }
 
     [Fact]
@@ -118,13 +121,21 @@ public sealed class ChartWarningTests
 
     [Theory]
     [InlineData(true, false, "Gauge")]
+    [InlineData(true, true, "Gauge")]
     [InlineData(false, true, "group levels")]
     [InlineData(false, false, null)]
     public async Task NameUnsupportedChartsAndKeepTheReportBody(bool gauge, bool nested, string? problem)
     {
         var result = await PrintedReport.RenderAsync(ChartReport(gauge, nested), Rows);
         if (problem == null) Assert.Empty(result.Warnings);
+        else if (gauge) Assert.Equal("RptStudio cannot print the Gauge chart \"SalesChart\".", Assert.Single(result.Warnings));
         else Assert.Contains(result.Warnings, w => w.Contains("SalesChart") && w.Contains(problem));
-        Assert.Contains("East", PrintedReport.ReadPage(result.Pdf, 1).Text);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        var page = pdf.GetPage(1);
+        // These grouped charts use the engine's raster plot. A gauge must not leave a column plot behind.
+        if (gauge) Assert.Empty(page.GetImages());
+        else Assert.Single(page.GetImages());
+        Assert.Contains("East", page.Text);
+        Assert.Contains("West", page.Text);
     }
 }

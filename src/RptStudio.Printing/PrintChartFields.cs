@@ -16,11 +16,22 @@ internal static class PrintChartFields
         {
             if (section.FileIndex < 0 || section.FileIndex >= report.Sections.Count) continue;
             var objects = report.Sections[section.FileIndex].Objects;
-            foreach (var site in section.Objects.Where(o => o.Chart is { } c && (c.FormulaInputs.Any() || c.WideStyle)))
+            foreach (var site in section.Objects)
             {
-                var sources = site.Chart!;
+                if (site.Chart is not { } sources) continue;
+                bool unsupported = ChartTypes.NotPrinted.Contains(sources.Family);
+                if (!unsupported && !sources.FormulaInputs.Any() && !sources.WideStyle) continue;
                 var matches = objects.OfType<ChartObject>().Where(chart => chart.Name == site.Name && chart.Bounds == site.Bounds).Take(2).ToArray();
                 if (matches is not [var chart]) continue;
+                // The parser substitutes columns when it can bind an unsupported chart's data.
+                // Keep the native placement for PrintGraphicWarnings, but omit the substitute.
+                if (unsupported)
+                {
+                    // A second native chart at the same placement may be the only one the parser bound.
+                    if (section.Objects.Count(o => o.Chart != null && o.Name == site.Name && o.Bounds == site.Bounds) == 1)
+                        objects.Remove(chart);
+                    continue;
+                }
                 // A formula keeps its mark, which the converter drops: PrintFieldNames tells it from a column by that.
                 var categories = sources.CategoryFields.Any(f => f.StartsWith('@'))
                     ? sources.CategoryFields.Select(field => field.StartsWith('@') ? field : field[(field.IndexOf('.') + 1)..]).ToList()
