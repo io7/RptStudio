@@ -40,6 +40,8 @@ internal sealed record LegacyConversionResult(
 // NativeGroupInsertion, NativeGroupSummary, and NativePromptManager accept.
 internal static class LegacyConverter
 {
+    // A damaged file can hold thousands of entries. The review stays readable.
+    private const int MaxUnreadMessages = 20;
     private static readonly DateTime DefaultSavedAt = new(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc);
     private static readonly Lazy<BlankTemplate> Template = new(LoadBlankTemplate);
 
@@ -57,6 +59,7 @@ internal static class LegacyConverter
         LegacyModel model;
         LegacyDatabase database;
         byte[]? summaryInfo;
+        List<string> unread;
         var templates = new Dictionary<int, byte[]>();
         using (var input = new MemoryStream(sourceBytes, writable: false))
         using (var root = RootStorage.Open(input))
@@ -80,7 +83,9 @@ internal static class LegacyConverter
             database = LegacyLayoutReader.Database(root, encoding)
                 ?? throw new InvalidDataException("The Crystal 8.5 report has no Database (TLV) stream.");
 
-            foreach (int number in model.Objects.Where(o => o.Chart != null).Select(o => o.Chart!.Definition.Template).Distinct())
+            int[] chartTemplates = [.. model.Objects.Where(o => o.Chart != null).Select(o => o.Chart!.Definition.Template).Distinct()];
+            unread = UnreadEntries(root, chartTemplates);
+            foreach (int number in chartTemplates)
             {
                 if (!root.TryOpenStream($"CHART {number}l", out var templateStream)) continue;
                 using (templateStream)
@@ -105,6 +110,11 @@ internal static class LegacyConverter
             const string message = "The file's properties (title, author and comments) cannot be read. The new file has none.";
             if (mode == LegacyConvertMode.Upgrade) losses.Add(new("FileProperties", message));
             else notices.Add(new("FileProperties", message));
+        }
+        foreach (string message in unread)
+        {
+            if (mode == LegacyConvertMode.Upgrade) losses.Add(new("UnreadStream", message));
+            else notices.Add(new("UnreadStream", message));
         }
 
         // 1. Build QESession and tag-351 connector.
@@ -199,6 +209,37 @@ internal static class LegacyConverter
         }
 
         return new(mode, output.ToArray(), placeholders, notices, losses);
+    }
+
+    // Describes the root entries that the conversion neither reads nor checks. What they
+    // hold is unknown, so the message gives only the name and the size.
+    private static List<string> UnreadEntries(Storage root, int[] chartTemplates)
+    {
+        // Damaged summary information and unusable chart templates have their own messages.
+        var handled = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "Contents", "Database (TLV)", SummaryInfoParser.StreamName
+        };
+        foreach (int number in chartTemplates) handled.Add($"CHART {number}l");
+
+        // EmptySectionStreams has already refused a "Contents SS" stream with data.
+        // An empty stream has nothing to lose.
+        var entries = root.EnumerateEntries()
+            .Where(e => !handled.Contains(e.Name) &&
+                !e.Name.StartsWith("Contents SS ", StringComparison.OrdinalIgnoreCase) &&
+                (e.Type == EntryType.Storage || e.Length != 0))
+            .OrderBy(e => e.Name, StringComparer.Ordinal)
+            .ToArray();
+        var messages = entries.Take(MaxUnreadMessages).Select(e => e.Type == EntryType.Storage
+            ? $"The converted report omits the storage '{Printable(e.Name)}' and its contents. RptStudio does not read it."
+            : $"The converted report omits the stream '{Printable(e.Name)}' ({e.Length} bytes). RptStudio does not read it.").ToList();
+        if (entries.Length > MaxUnreadMessages)
+            messages.Add($"The converted report omits {entries.Length - MaxUnreadMessages} more stream(s) or storage(s) that RptStudio does not read.");
+        return messages;
+
+        // Names of standard property streams start with a control character.
+        static string Printable(string name) =>
+            string.Concat(name.Select(c => c is >= ' ' and <= '~' ? c.ToString() : $"\\u{(int)c:X4}"));
     }
 
     private static void WriteStream(RootStorage storage, string name, byte[] data)
