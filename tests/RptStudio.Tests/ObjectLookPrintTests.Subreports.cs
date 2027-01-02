@@ -128,6 +128,26 @@ public sealed partial class ObjectLookPrintTests
         }
     }
 
+    [Theory]
+    [InlineData("Report header", "DeltaX", 0)]
+    [InlineData("Report footer", "DeltaWidth", 0)]
+    [InlineData("Report header", "DeltaX", 4)]
+    [InlineData("Report footer", "DeltaWidth", 4)]
+    public async Task AnEmptyReportKeepsTheShadowOfAnOnDemandCaption(string section, string property, int rows)
+    {
+        PropertyEdit[] frame = [new("OnDemand", "true"), .. Lines4("1"), new("BorderColor", "#FF0000"), new("DropShadow", "true")];
+        async Task<int> Shadows(params PropertyEdit[] edits)
+        {
+            var doc = Framed(section, [.. frame, .. edits]);
+            if (rows > 0) doc = CrewReport.Select(doc, "{sales.amount} > 100");
+            var (pdf, _) = await PrintFramed(doc, rows);
+            Assert.Contains(Lines(pdf), l => l.Text == "Inner");
+            return Inks(pdf).Count(i => i.Fill == "000000");
+        }
+        Assert.Equal(2, await Shadows());
+        Assert.Equal(2, await Shadows(Formula(property, "If PageNumber > 1 Then 200 Else 0")));
+    }
+
     // The caption beside one record with its lines, fill and shadow. The shadow reaches below its frame, so a record ends just above the next frame.
     private static (string Look, double[] Place)[] CaptionOf(byte[] pdf, string record)
     {

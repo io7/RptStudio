@@ -666,13 +666,20 @@ internal sealed partial class PrintPageFooterRecords
             }
 
         // A box hidden on the last page can still be the only template for an earlier page.
-        // Without a record, use the result the engine evaluated in the footer.
+        // A page before the first detail has no section, but it still has a final page count.
         if (current.HideWhen.Count > 0)
             for (int n = 0; n < pages.Count; n++)
                 foreach (var (id, item) in footers[n])
-                    if (current.HideWhen.ContainsKey(id) &&
-                        !(last[n]?.Texts.GetValueOrDefault(id)?.Visible ?? visibleInFooter.Contains(item)))
+                {
+                    if (!current.HideWhen.ContainsKey(id)) continue;
+                    if (!(last[n]?.Texts.GetValueOrDefault(id)?.Visible ?? visibleInFooter.Contains(item)))
                         Items(pages[n]).Remove(item);
+                    else if (current.Records[id].MaskedCounter && item is PageText text && numbers[n].TryGetValue(id, out var number))
+                    {
+                        text.Text = number.Text;
+                        if (text is PageTextHtml html) html.Reset();
+                    }
+                }
 
         // Takes the marks off an item. True for an item that is only a mark. A band that breaks the page
         // and starts a section has two.
@@ -757,9 +764,8 @@ internal sealed partial class PrintPageFooterRecords
             if (parts.Link) (item.HyperLink, item.BookmarkLink) = (shown.Hyperlink!, shown.BookmarkLink!);
             if (parts.Style) item.SI = shown.Style;
             if (item is not PageText text) return;
-            if (parts.MaskedCounter && numbers[page].TryGetValue(id, out var number)) text.Text = number.Text;
-            else if (parts.Text && (!parts.TextOnPage || here)) text.Text = shown.Text;
-            else return;
+            if (!parts.Text || parts.TextOnPage && !here) return;
+            text.Text = shown.Text;
             if (text is PageTextHtml html) html.Reset();
         }
     }

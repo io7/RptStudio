@@ -186,7 +186,9 @@ internal sealed class PrintObjectLooks
             {
                 plan.Looks.looks.Add(new(new(), obj)
                 {
-                    Columns = target.Columns, Shadow = target.StaticDropShadow,
+                    Columns = target.Columns,
+                    // A position formula can be skipped. Preserve the saved shadow until a rule overrides it.
+                    Shadow = target.StaticDropShadow || target.Conditions.Any(c => c.DropShadowDefault && MovesCaption(obj, c.Property)),
                     MovesAtPrint = target.Conditions.Any(c => MovesCaption(obj, c.Property))
                 });
                 continue;

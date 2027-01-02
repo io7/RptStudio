@@ -402,6 +402,23 @@ public sealed class PageFooterRecordTests
         Assert.Equal(comparison == "=" ? new[] { hidden[0], shown[1] } : [shown[0], hidden[1]], await Feet(conditional, 9));
     }
 
+    [Theory]
+    [InlineData("count")]
+    [InlineData("pages")]
+    public async Task APageBeforeTheFirstDetailStillKnowsTheFinalPageCount(string kind)
+    {
+        byte[] report = WithProbe(kind);
+        report = ReportDocument.Open(report).InsertControl(new("", Section(report, "Report header"), "Text", "Title", new(0, 0, 3400, 12400), "Title"));
+        report = ReportDocument.Open(report).InsertControl(new("", Section(report, "Details"), "Text", "Block", new(0, 0, 2000, 4500), "Block"));
+        var plain = await Feet(report, 3);
+        Assert.True(plain.Length > 1);
+        Assert.Equal(0, plain[0].First);
+        Assert.Contains(Label, plain[0].Text);
+        Assert.StartsWith(kind == "pages" ? $"{Label} Page 1 of {plain.Length} " : $"{Label} {plain.Length} ", plain[0].Text);
+        var conditional = Format(report, "FootProbe", new PropertyEdit("Suppress", Formula: "{customer.credit_limit} < 0", Syntax: "Crystal"));
+        Assert.Equal(plain, await Feet(conditional, 3));
+    }
+
     // The first and last row of a page, and its footer: the words on the line of the label, then those below it.
     private sealed record Foot(int First, int Last, string Text);
 
