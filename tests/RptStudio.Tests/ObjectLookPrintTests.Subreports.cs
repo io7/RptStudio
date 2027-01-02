@@ -32,14 +32,19 @@ public sealed partial class ObjectLookPrintTests
 
     private static async Task<(byte[] Pdf, IReadOnlyList<string> Warnings)> PrintFramed(ReportDocument doc, int records = 4, int items = 2)
     {
+        var print = await RenderFramed(doc, records, items);
+        return (print.Pdf, print.Warnings);
+    }
+
+    private static async Task<PrintedReport> RenderFramed(ReportDocument doc, int records = 4, int items = 2)
+    {
         static Dictionary<string, object?>[] Items(int count) => [.. Enumerable.Range(1, count).Select(i => new Dictionary<string, object?> { ["items.name"] = "item" + i })];
         var data = JsonSerializer.SerializeToElement(new
         {
             rows = Enumerable.Range(1, records).Select(i => new Dictionary<string, object?> { ["sales.city"] = "R" + i, ["sales.amount"] = i }),
             subreports = doc.Layout.Subreports.ToDictionary(s => s.Name, _ => Items(items))
         });
-        var print = await PrintedReport.RenderAsync(doc.SaveDesign(new()), data);
-        return (print.Pdf, print.Warnings);
+        return await PrintedReport.RenderAsync(doc.SaveDesign(new()), data);
     }
 
     // The lines and fills beside one record: the frame starts 3 points below the top of its section.
@@ -136,34 +141,78 @@ public sealed partial class ObjectLookPrintTests
     }
 
     // The measure is the same caption with a fixed frame, stored in the place and with the width that the formulas give.
+    // Each adjustment changes the last two records. "record" reads the record's own amount. The others have a result only
+    // while the pages print: "page" reads the page number, with those two records on page 2, and "count" counts its own
+    // evaluations, so it also fails when the caption and its frame each run the formula.
     [Theory]
-    [InlineData(0, false)]
-    [InlineData(300, false)]
-    [InlineData(0, true)]
-    [InlineData(300, true)]
-    public async Task AFormulaMovesACaptionOnDemandWithItsFrame(int wider, bool framedByFormula)
+    [InlineData(0, false, "record", "record")]
+    [InlineData(300, false, "record", "record")]
+    [InlineData(0, true, "record", "record")]
+    [InlineData(300, true, "record", "record")]
+    [InlineData(0, false, "page", "page")]
+    [InlineData(300, false, "page", "page")]
+    [InlineData(0, true, "page", "page")]
+    [InlineData(300, true, "page", "page")]
+    [InlineData(0, false, "count", "count")]
+    [InlineData(300, false, "count", "count")]
+    [InlineData(0, true, "count", "count")]
+    [InlineData(300, true, "count", "count")]
+    [InlineData(300, false, "page", "record")]
+    [InlineData(300, true, "record", "page")]
+    [InlineData(300, true, "count", "record")]
+    [InlineData(300, false, "record", "count")]
+    public async Task AFormulaMovesACaptionOnDemandWithItsFrame(int wider, bool framedByFormula, string moved, string widened)
     {
         const int shift = 200;
+        bool paged = moved == "page" || widened == "page";
+        // Each formula that counts has a variable of its own.
+        static string Adjust(string when, string variable, int twips) => when switch
+        {
+            "page" => $"If PageNumber > 1 Then {twips} Else 0",
+            "count" => $"WhilePrintingRecords; NumberVar {variable}; {variable} := {variable} + 1; If {variable} > 2 Then {twips} Else 0",
+            _ => $"If {{sales.amount}} > 2 Then {twips} Else 0"
+        };
         PropertyEdit[] settings = [.. Lines4("1"), new("BorderColor", "#FF0000"), new("BackColor", "#FFFF00"), new("DropShadow", "true")];
         PropertyEdit[] rules = [.. Lines4("If {sales.amount} > 0 Then crSingleLine Else crNoLine").Select(line => Formula(line.Key, line.Value!)),
             Formula("BorderColor", "If {sales.amount} > 0 Then crRed Else crBlue"), Formula("BackColor", "If {sales.amount} > 0 Then crYellow Else crSilver"),
             Formula("DropShadow", "{sales.amount} > 0")];
-        PropertyEdit[] moves = [Formula("DeltaX", $"If {{sales.amount}} > 2 Then {shift} Else 0")];
-        if (wider > 0) moves = [.. moves, Formula("DeltaWidth", $"If {{sales.amount}} > 2 Then {wider} Else 0")];
-        async Task<byte[]> Print(ObjectBounds bounds, PropertyEdit[] edits)
+        PropertyEdit[] moves = [Formula("DeltaX", Adjust(moved, "moves", shift))];
+        if (wider > 0) moves = [.. moves, Formula("DeltaWidth", Adjust(widened, "widths", wider))];
+        // The print, and the place of the caption of each record in points: left, top, width and height. The PDF has no width
+        // of a caption, only its text. The place that opens the subreport in the preview has it.
+        async Task<(byte[] Pdf, double[][] Captions)> Print(ObjectBounds bounds, PropertyEdit[] edits)
         {
-            var (pdf, warnings) = await PrintFramed(Format(InsertChild(FramedParent.Value, "Details", "Inner", bounds), "Inner", [new("OnDemand", "true"), .. edits]));
-            Assert.Empty(warnings);
-            Assert.DoesNotContain(Lines(pdf), l => l.Text.StartsWith("item", StringComparison.Ordinal));
-            return pdf;
+            var doc = InsertChild(FramedParent.Value, "Details", "Inner", bounds);
+            if (paged) doc = CrewReport.Open(doc.SetObjectFormat(new(new("", Section: CrewReport.Section(doc, "Details")), [Formula("NewPageAfter", "{sales.amount} = 2")])));
+            var print = await RenderFramed(Format(doc, "Inner", [new("OnDemand", "true"), .. edits]));
+            Assert.Empty(print.Warnings);
+            var lines = Lines(print.Pdf);
+            Assert.DoesNotContain(lines, l => l.Text.StartsWith("item", StringComparison.Ordinal));
+            var links = print.Links.OrderBy(l => l.Page).ThenBy(l => l.Y).ToArray();
+            Assert.Equal(4, links.Length);
+            for (int i = 1; i <= 4; i++)
+            {
+                int page = paged && i > 2 ? 2 : 1;
+                Assert.Equal(page, Assert.Single(lines, l => l.Text == "R" + i).Page);
+                Assert.Equal(page, links[i - 1].Page);
+            }
+            using var file = UglyToad.PdfPig.PdfDocument.Open(print.Pdf);
+            var (width, height) = (file.GetPage(1).Width, file.GetPage(1).Height);
+            return (print.Pdf, links.Select(l => new[] { l.X * width, l.Y * height, l.Width * width, l.Height * height }).ToArray());
         }
-        byte[] still = await Print(FrameBounds, settings);
-        byte[] moved = await Print(FrameBounds with { Left = FrameBounds.Left + shift, Width = FrameBounds.Width + wider }, settings);
-        byte[] actual = await Print(FrameBounds, [.. framedByFormula ? rules : settings, .. moves]);
+        var still = await Print(FrameBounds, settings);
+        var shifted = await Print(FrameBounds with { Left = FrameBounds.Left + shift, Width = FrameBounds.Width + wider }, settings);
+        var actual = await Print(FrameBounds, [.. framedByFormula ? rules : settings, .. moves]);
         for (int i = 1; i <= 4; i++)
         {
             double left = FrameLeft + (i > 2 ? shift / 20d : 0), right = FrameRight + (i > 2 ? (shift + wider) / 20d : 0);
-            var expected = CaptionOf(i > 2 ? moved : still, "R" + i);
+            var measure = i > 2 ? shifted : still;
+            double[] caption = measure.Captions[i - 1], before = still.Captions[i - 1];
+            Assert.InRange(caption[0] - before[0] - (left - FrameLeft), -0.1, 0.1);
+            Assert.InRange(caption[2] - before[2] - (right - left - (FrameRight - FrameLeft)), -0.1, 0.1);
+            Assert.All(caption.Zip(actual.Captions[i - 1]), at => Assert.InRange(at.Second - at.First, -0.1, 0.1));
+
+            var expected = CaptionOf(measure.Pdf, "R" + i);
             // The measure itself has all the parts, at the place that the formulas ask for.
             Assert.Single(expected, p => p.Look == "Inner");
             Assert.Contains(expected, p => p.Look == "line FF0000 fill ");
@@ -172,7 +221,7 @@ public sealed partial class ObjectLookPrintTests
             Assert.InRange(fill[0], left - 0.1, left + 0.1);
             Assert.InRange(fill[2], right - 0.1, right + 0.1);
 
-            var printed = CaptionOf(actual, "R" + i);
+            var printed = CaptionOf(actual.Pdf, "R" + i);
             Assert.Equal(expected.Select(p => p.Look).Order(StringComparer.Ordinal), printed.Select(p => p.Look).Order(StringComparer.Ordinal));
             Assert.All(expected, part => Assert.Single(printed, p => p.Look == part.Look && p.Place.Zip(part.Place).All(at => Math.Abs(at.First - at.Second) < 0.1)));
         }

@@ -87,6 +87,7 @@ internal static class PrintConditionalFormats
 
     internal sealed record PrintCondition(string Property, ReportFormula Source, FormulaEngine.Check Check, string? Field, int Section, ReportObject Object, ObjectLinkFormat? Link = null)
     {
+        internal bool OnFrame => PrintObjectLooks.FramesSubreport(Property) || PrintObjectLooks.MovesCaption(Object, Property);
         internal PrintTextElements.ElementStyle? TextElement { get; init; }
         internal bool DuplicateDefault { get; init; }
         internal PrintDisplayTarget? DisplayFormat { get; init; }
@@ -483,7 +484,7 @@ internal static class PrintConditionalFormats
                 string? name = PrintObjectLooks.FrameName(frame);
                 if (frames.FirstOrDefault(f => f.Name == name) is not { Name: not null } subreport) continue;
                 Looks.FrameSubreport(subreport.Look, frame);
-                if ((string?)frame.Attribute("Name") == name) AddConditions(name, subreport.Target.Conditions.Where(c => PrintObjectLooks.FramesSubreport(c.Property)), "Rectangle");
+                if ((string?)frame.Attribute("Name") == name) AddConditions(name, subreport.Target.Conditions.Where(c => c.OnFrame), "Rectangle");
             }
             foreach (var image in doc.Descendants(doc.Root!.Name.Namespace + "Image").ToArray())
             {
@@ -551,9 +552,9 @@ internal static class PrintConditionalFormats
                     }
                     if (target.LiteralText is string text && style.Ancestors(ns + "Textbox").FirstOrDefault()?.Element(ns + "Value") is { } literal)
                         literal.Value = "=\"" + text.Replace("\"", "\"\"") + "\"";
-                    // The frame of a caption on demand has the rules for its lines, fill and shadow.
+                    // Run a move once on the frame, even when its formula changes a print variable.
                     bool framed = target.Frame != null && PrintObjectLooks.IsFramed(style.Parent);
-                    var conditions = framed ? target.Conditions.Where(c => !PrintObjectLooks.FramesSubreport(c.Property)).ToList() : target.Conditions;
+                    var conditions = framed ? target.Conditions.Where(c => !c.OnFrame).ToList() : target.Conditions;
                     if ((conditions.Count > 0 || target.FormulaField != null) && style.Ancestors(ns + "Textbox").FirstOrDefault() is { } box &&
                         (string?)box.Attribute("Name") is { } name && !name.EndsWith("_NoRows", StringComparison.Ordinal))
                     {
@@ -1169,6 +1170,7 @@ internal static class PrintConditionalFormats
         }
         static bool PrintPassSets(ReportObject obj, FormatRule rule) => obj is FieldObject or TextObject ||
             obj is SubreportObject && PrintObjectLooks.FramesSubreport(rule.Property) ||
+            PrintObjectLooks.MovesCaption(obj, rule.Property) ||
             obj is ImageObject && (rule.Property is "Suppress" or "Hyperlink" || PrintObjectLooks.FramesPicture(rule.Property));
         // The type that a format property takes from its formula.
         static string AnswerType(string property) => property is "SuppressDuplicate" or "Suppress" or "Zero" or "Thousands" or "LeadingZero" or "DisplayReverseSign" or "OneCurrencySymbolPerPage" or
