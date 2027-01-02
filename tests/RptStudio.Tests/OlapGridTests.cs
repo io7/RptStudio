@@ -53,6 +53,7 @@ public sealed class OlapGridTests
         Assert.Equal(["Sales region"], cube.OlapGrid!.Rows);
         Assert.Equal(["Fiscal year", "Quarter"], cube.OlapGrid.Columns);
         Assert.Equal([new OlapGridFilter("Scenario","[Scenario].[Budget]")], cube.OlapGrid.Filters);
+        Assert.Equal("Scenario = [Scenario].[Budget]", InspectGrid(doc, "CubeFilters"));
         Assert.Equal(1, cube.OlapGrid.DataCells);
         Assert.False(cube.Editable || cube.CanSetBounds || cube.CanDelete);
         Assert.Throws<ArgumentException>(() => doc.DeleteControl(cube.Id));
@@ -80,7 +81,17 @@ public sealed class OlapGridTests
         });
         var doc = ReportDocument.Open(source);
         var objects = doc.Layout.Sections[0].Objects;
-        Assert.Null(objects.Single(o => o.Kind == "OLAP grid").OlapGrid);
+        var cube = objects.Single(o => o.Kind == "OLAP grid");
+        Assert.Null(cube.OlapGrid);
+        Assert.Equal(cube.Detail, InspectGrid(doc, "CubeLayout"));
+        if (removeEnd)
+        {
+            Assert.Contains("no end marker", cube.Detail);
+            Assert.Contains("omits all following objects in this section", cube.Detail);
+            Assert.False(cube.CanRename || cube.CanSetBounds || cube.CanDelete || cube.Editable);
+            Assert.Contains("no PDF", PrintOlapGrids.Refusal(doc.Layout));
+        }
+        else Assert.DoesNotContain("end marker", cube.Detail);
         Assert.DoesNotContain(objects, o => o.Name == "InternalCaption");
         Assert.Equal(!removeEnd, objects.Any(o => o.Name == "Footnote"));
         Assert.Equal(5, doc.Layout.Sections.Count);
@@ -88,9 +99,11 @@ public sealed class OlapGridTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void AnUnrecognizedOrRepeatedMemberKeepsTheDimensionWithoutAssigningAValue(bool duplicate)
+    [InlineData(false, null)]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void AnUnrecognizedOrRepeatedMemberKeepsTheDimensionWithoutAssigningAValue(bool readable, bool? secondReadable)
     {
         var file = ReplaceContents(CreateSample(), "", encoded =>
         {
@@ -98,20 +111,32 @@ public sealed class OlapGridTests
             var records = TslvReader.ReadAll(bytes);
             int index = records.FindIndex(r => r.Tag == 228);
             var r = records[index];
-            if (duplicate)
-            {
-                int next = records[index + 1].StreamOffset;
-                bytes = [..bytes.AsSpan(0, next), ..bytes.AsSpan(r.StreamOffset, next - r.StreamOffset), ..bytes.AsSpan(next)];
-            }
-            else
-            {
-                r.ReadMutf8String(0, out int size);
-                bytes[r.StreamOffset + 8 + size] ^= 1;
-            }
-            return ContentsCodec.Encode(bytes, encoded);
+            int next = records[index + 1].StreamOffset;
+            byte[] condition = bytes[r.StreamOffset..next];
+            byte[] unreadable = condition.ToArray();
+            r.ReadMutf8String(0, out int size);
+            unreadable[8 + size] ^= 1;
+            byte[] first = readable ? condition : unreadable;
+            byte[] second = secondReadable switch { true => condition, false => unreadable, null => [] };
+            return ContentsCodec.Encode([..bytes.AsSpan(0, r.StreamOffset), ..first, ..second, ..bytes.AsSpan(next)], encoded);
         });
-        var cube = ReportDocument.Open(file).Layout.Sections[0].Objects.Single(o => o.Kind == "OLAP grid");
+        var doc = ReportDocument.Open(file);
+        var cube = doc.Layout.Sections[0].Objects.Single(o => o.Kind == "OLAP grid");
         Assert.Equal(new OlapGridFilter("Scenario", null), Assert.Single(cube.OlapGrid!.Filters));
+        var filters = InspectGrid(doc, "CubeFilters");
+        Assert.Equal("Scenario (member unavailable or ambiguous)", filters);
+        Assert.Contains("Filters · " + filters, cube.Detail);
+        Assert.Contains("no PDF", PrintOlapGrids.Refusal(doc.Layout));
+        Assert.Equal(file, doc.SaveDesign(new()));
+    }
+
+    private static string InspectGrid(ReportDocument doc, string key)
+    {
+        var sheet = doc.InspectFormat(new("", Section: 0, Placement: 1));
+        var property = sheet.Properties.Single(p => p.Key == key);
+        Assert.Equal("readonly", property.Input);
+        Assert.NotNull(property.Value);
+        return property.Value;
     }
 
     [Theory]
