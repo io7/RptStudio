@@ -158,6 +158,12 @@ internal static class PrintAuthoredChart
         if (Column(spec.Categories[0].Name) is not { } key || columns.Where((column, s) => !Usable(column, spec.Values[s])).Any())
             return (Data.Empty, "RptStudio cannot find this chart's fields in the printed records.");
 
+        int level = groupOrder == null ? -1 : GroupLevel(report, definition);
+        var gathered = level >= 0 && PrintTopN.Gathers(report.Groups[level]) ? report.Groups[level] : null;
+        var rank = gathered == null ? null : rows.Columns[RdlConverter.TopNRankField(gathered.Level)];
+        // The combined category can have the same caption as a real group.
+        var others = new object();
+
         // One entry per category value, with the values of each series that are present.
         var groups = new SortedDictionary<object, (string Label, List<decimal>[] Values, int[] Missing)>(Comparer<object>.Create(Compare));
         // A category may recur across groups. Its first visible record fixes its position.
@@ -168,7 +174,14 @@ internal static class PrintAuthoredChart
             if (selected != null && !selected.Contains(i)) continue;
             var row = rows.Rows[i];
             (object Id, string Label)? category;
-            try { category = Category(row[key]); }
+            bool combine = false;
+            if (gathered?.TopN is { } ranking)
+            {
+                if (rank == null || row[rank] is not int position)
+                    return (Data.Empty, "RptStudio cannot determine the group ranking for this chart.");
+                combine = position > ranking.Count;
+            }
+            try { category = combine ? (others, gathered!.TopN!.OthersName) : Category(row[key]); }
             catch (OverflowException) { return (Data.Empty, "A category is too large for RptStudio to chart."); }
             if (category is not var (id, label))
             {

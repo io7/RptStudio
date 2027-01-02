@@ -271,6 +271,24 @@ public sealed class ChartAuthoringPrintTests
         Assert.Contains("No data to chart.", Text(await Print(ReportDocument.Open(none), Quarters())));
     }
 
+    [Theory, InvariantCulture]
+    [InlineData(false, false, "Rest")]
+    [InlineData(true, false, "Q1")]
+    [InlineData(false, true, "Q4")]
+    [InlineData(true, true, "Rest")]
+    public async Task TheOtherGroupsHaveOneBarEvenWhenTheirNameMatchesASelectedGroup(bool twoValues, bool bottom, string others)
+    {
+        var rows = Table(("Q1", 50, 5), ("Q2", 40, 4), ("Q3", 30, 3), ("Q4", 10, 1));
+        var bytes = TopNPrintTests.Rank(GroupedChart("Report header", twoValues), 2,
+            bottom: bottom, others: others, field: "Sales.Planned");
+        var page = await Print(ReportDocument.Open(bytes), rows);
+        var axis = Read(page, 0, bottom ? 100 : 50, 6);
+        double[] sums = bottom ? [10, 30, 90] : [50, 40, 40];
+        Assert.Equal(sums.Select(v => (0d, v)), Bars(page, axis, Planned));
+        if (twoValues) Assert.Equal(sums.Select(v => (0d, v / 10)), Bars(page, axis, Actual));
+        Assert.Contains((bottom ? "Q4 Q3 " : "Q1 Q2 ") + others, Text(page));
+    }
+
     [Fact, InvariantCulture]
     public async Task TheChartUsesRankOrderWhileAnOrdinaryChartKeepsCategoryOrder()
     {
