@@ -29,6 +29,7 @@ internal sealed class PrintObjectLooks
     {
         internal Dictionary<string, string> Columns { get; init; } = [];
         internal bool Shadow { get; init; }
+        internal bool MovesAtPrint { get; init; }
         // One matrix box prints the values and the totals of a cross-tab, with the line pitch of the values.
         internal double? PitchPerEm { get; init; }
         // The first-line indent needs its own line break when the field can grow.
@@ -43,6 +44,7 @@ internal sealed class PrintObjectLooks
         internal bool Shadow { get; set; }
         internal int DeltaX { get; init; }
         internal int DeltaWidth { get; init; }
+        internal PageText? Caption { get; set; }
         // The room below the text of a cross-tab cell. The cell can be higher than in the design.
         internal float? Bottom { get; init; }
 
@@ -71,6 +73,7 @@ internal sealed class PrintObjectLooks
         "BorderColor" or "BackColor" or "DropShadow" or "DeltaX" or "DeltaWidth";
 
     internal static bool FramesSubreport(string property) => FramesPicture(property) && property is not ("DeltaX" or "DeltaWidth");
+    internal static bool MovesCaption(ReportObject obj, string property) => obj is SubreportObject { OnDemand: true } && property is "DeltaX" or "DeltaWidth";
     // One on demand prints its caption, as a text in a frame or, in a table cell, as a text alone.
     internal static bool PrintsInPlace(ReportObject obj) => obj is SubreportObject { OnDemand: false };
 
@@ -181,7 +184,13 @@ internal sealed class PrintObjectLooks
             target.Frame = plan.Looks.looks.Count;
             if (!inPlace)
             {
-                plan.Looks.looks.Add(new(new(), obj) { Columns = target.Columns });
+                plan.Looks.looks.Add(new(new(), obj)
+                {
+                    Columns = target.Columns,
+                    // A position formula can be skipped. Preserve the saved shadow until a rule overrides it.
+                    Shadow = target.StaticDropShadow || target.Conditions.Any(c => c.DropShadowDefault && MovesCaption(obj, c.Property)),
+                    MovesAtPrint = target.Conditions.Any(c => MovesCaption(obj, c.Property))
+                });
                 continue;
             }
             plan.Looks.looks.Add(new(new(), obj) { Columns = target.Columns, Shadow = obj.Format.DropShadow });
@@ -263,6 +272,10 @@ internal sealed class PrintObjectLooks
             setting.Value = WithoutRecords(frame) ? stands! : $"=IIf(IsNothing(Fields!{column}.Value), {otherwise}, Fields!{column}.Value)";
         }
         frame.SetAttributeValue(Site, $"{index},0,0,0");
+        // The caption fills its frame. Give both the same adjustments and leave the caption's bookmark for drill-down.
+        var look = looks[index];
+        if (look.Object is SubreportObject { OnDemand: true } && (look.MovesAtPrint || look.Columns.ContainsKey("DeltaX") || look.Columns.ContainsKey("DeltaWidth")))
+            frame.Element(ns + "ReportItems")?.Element(ns + "Textbox")?.SetAttributeValue(Site, $"{index},0,0,0");
 
         XElement Child(XElement parent, string name)
         {
@@ -520,6 +533,15 @@ internal sealed class PrintObjectLooks
                 placed[item] = new(looks[(int)Number(0)], Number(1), Number(2), Number(3))
                     { Shadow = mark.ElementAtOrDefault(4) == "1", DeltaX = Twips(5), DeltaWidth = Twips(6), Bottom = mark.Length > 7 ? Number(7) : null };
             }
+        // The converter puts one caption at the origin of each frame. Pair repeated placements
+        // on their original page before a print formula can change their horizontal order.
+        if (!looks.Any(look => look.MovesAtPrint)) return;
+        foreach (var group in placed.Where(p => p.Value.Look.MovesAtPrint).GroupBy(p => (p.Key.Page, p.Value.Look.Object)))
+        {
+            var items = group.Select(p => p.Key).OrderBy(item => item.Y).ThenBy(item => item.X).ToArray();
+            foreach (var (frame, caption) in items.OfType<PageRectangle>().Zip(items.OfType<PageText>()))
+                placed[frame].Caption = caption;
+        }
     }
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_items")]
@@ -538,6 +560,17 @@ internal sealed class PrintObjectLooks
             foreach (var item in page.Cast<PageItem>().Where(placed.ContainsKey).ToArray())
             {
                 var mark = placed[item];
+                if (mark.Look.Object is SubreportObject { OnDemand: true })
+                {
+                    if (item is PageText && mark.Look.MovesAtPrint) continue;
+                    AdjustBounds(item, mark);
+                    if (item is PageText) continue;
+                    if (mark.Caption is { } caption)
+                    {
+                        caption.X = item.X;
+                        caption.W = item.W;
+                    }
+                }
                 if (item is PageImage picture) Frame(page, picture, mark, edges, paintOrder);
                 // A subreport over several pages has a frame on each of them, and its shadow with it.
                 else if (item is PageRectangle subreport)
@@ -635,10 +668,15 @@ internal sealed class PrintObjectLooks
         return text;
     }
 
+    private static void AdjustBounds(PageItem item, Placed mark)
+    {
+        if (mark.DeltaX != 0) item.X = Math.Max(0, item.X + mark.DeltaX / 20f);
+        if (mark.DeltaWidth != 0) item.W = Math.Max(0.5f, item.W + mark.DeltaWidth / 20f);
+    }
+
     private void Frame(Page page, PageImage picture, Placed mark, PrintSubreportEdges edges, PrintPaintOrder paintOrder)
     {
-        if (mark.DeltaX != 0) picture.X = Math.Max(0, picture.X + mark.DeltaX / 20f);
-        if (mark.DeltaWidth != 0) picture.W = Math.Max(0.5f, picture.W + mark.DeltaWidth / 20f);
+        AdjustBounds(picture, mark);
         var line = picture.SI;
         if (picture.W <= 0 || picture.H <= 0) return;
         float left = line.BStyleLeft == BorderStyleEnum.None ? 0 : Outset, right = line.BStyleRight == BorderStyleEnum.None ? 0 : Outset;

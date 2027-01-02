@@ -68,11 +68,14 @@ public sealed class PageFooterRecordTests
     [InlineData("Sum({customer.credit_limit})", "450.00", "450.00")]
     // The last record and the number of the page itself.
     [InlineData("{customer.credit_limit} * 1000 + PageNumber", "40,001.00", "90,002.00")]
+    // The last record of the page and the number of pages, which is known only after the last page.
+    [InlineData("{customer.credit_limit} * 1000 + TotalPageCount", "40,002.00", "90,002.00")]
+    [InlineData("ToText({customer.credit_limit}, 0) & \"av\" & ToText(TotalPageCount, 0)", "40av2", "90av2", "String")]
     // The print looks for a division by zero in it.
     [InlineData("Sum({customer.credit_limit}) / Count({customer.credit_limit})", "50.00", "50.00")]
-    public async Task ABreakKeepsAFooterWithAFormulaThatIsKnownForItsPage(string formula, string first, string second)
+    public async Task ABreakKeepsAFooterWithAFormulaThatIsKnownForItsPage(string formula, string first, string second, string type = "Number")
     {
-        byte[] report = WithFormula(Report("label", 0), "Number", formula);
+        byte[] report = WithFormula(Report("label", 0), type, formula);
         // The converter groups the rows for a New Page After, and writes a break row for a New Page Before.
         foreach (var (property, credit) in new[] { ("NewPageAfter", 40), ("NewPageBefore", 50) })
         {
@@ -325,6 +328,158 @@ public sealed class PageFooterRecordTests
         Assert.Equal(["40.00", "90.00"], pdf.GetPages().Select(p => p.GetWords().Last(w => w.Text.EndsWith(".00", StringComparison.Ordinal)).Text));
     }
 
+    // A rule with the same answer for every record has to print as the fixed setting does, with the same rows on
+    // each page. SP40 is not measured here: the expected pages are those of the setting in the same report.
+    [Theory]
+    [InlineData("count", true)]
+    [InlineData("count", false)]
+    [InlineData("growing count", true)]
+    [InlineData("growing count", false)]
+    [InlineData("text with room", true)]
+    [InlineData("text with room", false)]
+    [InlineData("text that grows", true)]
+    [InlineData("text that grows", false)]
+    public async Task ARecordRuleWithOneAnswerLeavesTheFullPagesOfTheFixedSetting(string probe, bool hides)
+    {
+        byte[] shown = WithProbe(probe), hidden = Format(shown, "FootProbe", new PropertyEdit("Suppress", "true"));
+        byte[] setting = hides ? hidden : shown;
+        byte[] rule = Format(shown, "FootProbe", new PropertyEdit("Suppress", Formula: hides ? "{customer.credit_limit} > 0" : "{customer.credit_limit} < 0", Syntax: "Crystal"));
+        var pages = await Feet(setting, 125);
+        Assert.NotEqual(pages, await Feet(hides ? shown : hidden, 125));
+        int last = pages[0].Last;
+        Assert.InRange(last, 2, 124);
+        // The rows that fill the first page, one more, and enough for a page between the first and the last.
+        foreach (int count in new[] { last, last + 1, 125 })
+            Assert.Equal(await Feet(setting, count), await Feet(rule, count));
+    }
+
+    // These objects never grow past their own height, so hiding one on a page cannot move a row.
+    [Theory]
+    [InlineData("count")]
+    [InlineData("growing count")]
+    [InlineData("pages")]
+    [InlineData("text that grows")]
+    [InlineData("text with room")]
+    public async Task AFooterObjectHiddenByARecordFollowsEachFullPage(string probe)
+    {
+        byte[] report = WithProbe(probe);
+        var shown = await Feet(report, 125);
+        var hidden = await Feet(Format(report, "FootProbe", new PropertyEdit("Suppress", "true")), 125);
+        Assert.True(shown.Length >= 3, $"{shown.Length} pages");
+        Assert.Equal(hidden.Select(f => (f.First, f.Last)), shown.Select(f => (f.First, f.Last)));
+        for (int i = 0; i < shown.Length; i++)
+        {
+            string amount = (shown[i].Last * 10).ToString("#,##0.00", CultureInfo.InvariantCulture);
+            Assert.Equal($"{Label} {amount}", hidden[i].Text);
+            if (probe is "text with room" or "text that grows") Assert.Equal($"{Label} Notice1 {amount} Notice2 Notice3", shown[i].Text);
+            else if (probe == "pages") Assert.Equal($"{Label} Page {i + 1} of {shown.Length} {amount}", shown[i].Text);
+            else Assert.Contains(shown[i].Text, new[] { $"{Label} {shown.Length} {amount}", $"{Label} {shown.Length}.00 {amount}" });
+        }
+        for (int page = 0; page < shown.Length; page++)
+            foreach (string comparison in new[] { "=", "<>" })
+            {
+                byte[] rule = Format(report, "FootProbe", new PropertyEdit("Suppress",
+                    Formula: FormattableString.Invariant($"{{customer.credit_limit}} {comparison} {shown[page].Last * 10}"), Syntax: "Crystal"));
+                Assert.Equal(shown.Select((f, i) => i == page == (comparison == "=") ? hidden[i] : f), await Feet(rule, 125));
+            }
+    }
+
+    [Theory]
+    [InlineData("pages", "=")]
+    [InlineData("pages", "<>")]
+    [InlineData("text that grows", "=")]
+    [InlineData("text that grows", "<>")]
+    public async Task AFieldControlsTheFooterAtAForcedBreak(string kind, string comparison)
+    {
+        byte[] plain = Break(WithProbe(kind), "Details", "NewPageAfter", "{customer.credit_limit} = 40");
+        var shown = await Feet(plain, 9);
+        var hidden = await Feet(Format(plain, "FootProbe", new PropertyEdit("Suppress", "true")), 9);
+        Assert.Equal(2, shown.Length);
+        Assert.Equal(2, hidden.Length);
+        Assert.All(shown, f => Assert.Contains(kind == "pages" ? "of 2" : "Notice3", f.Text));
+        Assert.All(hidden, f => Assert.DoesNotContain(kind == "pages" ? "of 2" : "Notice3", f.Text));
+        byte[] conditional = Format(plain, "FootProbe", new PropertyEdit("Suppress", Formula: $"{{customer.credit_limit}} {comparison} 40", Syntax: "Crystal"));
+        Assert.Equal(comparison == "=" ? new[] { hidden[0], shown[1] } : [shown[0], hidden[1]], await Feet(conditional, 9));
+    }
+
+    [Theory]
+    [InlineData("count")]
+    [InlineData("pages")]
+    public async Task APageBeforeTheFirstDetailStillKnowsTheFinalPageCount(string kind)
+    {
+        byte[] report = WithProbe(kind);
+        report = ReportDocument.Open(report).InsertControl(new("", Section(report, "Report header"), "Text", "Title", new(0, 0, 3400, 12400), "Title"));
+        report = ReportDocument.Open(report).InsertControl(new("", Section(report, "Details"), "Text", "Block", new(0, 0, 2000, 4500), "Block"));
+        var plain = await Feet(report, 3);
+        Assert.True(plain.Length > 1);
+        Assert.Equal(0, plain[0].First);
+        Assert.Contains(Label, plain[0].Text);
+        Assert.StartsWith(kind == "pages" ? $"{Label} Page 1 of {plain.Length} " : $"{Label} {plain.Length} ", plain[0].Text);
+        var conditional = Format(report, "FootProbe", new PropertyEdit("Suppress", Formula: "{customer.credit_limit} < 0", Syntax: "Crystal"));
+        Assert.Equal(plain, await Feet(conditional, 3));
+    }
+
+    // The first and last row of a page, and its footer: the words on the line of the label, then those below it.
+    private sealed record Foot(int First, int Last, string Text);
+
+    private static async Task<Foot[]> Feet(byte[] report, int rows)
+    {
+        var printed = await PrintedReport.RenderAsync(report, Rows(rows));
+        Assert.Empty(printed.Warnings);
+        using var pdf = PdfDocument.Open(printed.Pdf);
+        return pdf.GetPages().Select(page =>
+        {
+            static double Baseline(Word word) => word.Letters[0].StartBaseLine.Y;
+            var words = page.GetWords().ToArray();
+            int[] records = [.. words.Where(w => w.Text.StartsWith("Row", StringComparison.Ordinal)).Select(w => int.Parse(w.Text.AsSpan(3), CultureInfo.InvariantCulture))];
+            var label = words.SingleOrDefault(w => w.Text == Label);
+            string text = label == null ? "no footer" : string.Join(' ', words.Where(w => Math.Abs(Baseline(w) - Baseline(label)) < 2).OrderBy(w => w.Letters[0].StartBaseLine.X)
+                .Concat(words.Where(w => Baseline(w) <= Baseline(label) - 2).OrderByDescending(Baseline)).Select(w => w.Text));
+            return new Foot(records.DefaultIfEmpty(0).Min(), records.DefaultIfEmpty(0).Max(), text);
+        }).ToArray();
+    }
+
+    // One more object between the label and the amount. The width of the text holds one of its three words on a line.
+    private static byte[] WithProbe(string probe)
+    {
+        byte[] report = Report("field", 0);
+        int band = Section(report, "Page footer");
+        if (probe == "pages")
+            return ReportDocument.Open(report).InsertControl(new("", band, "Field", "FootProbe", new(4000, 0, 2200, 200))
+                { BindingKind = "Special", Binding = "Page N of M" });
+        report = ReportDocument.Open(report).InsertControl(probe.EndsWith("count", StringComparison.Ordinal)
+            ? new("", band, "Field", "FootProbe", new(4000, 0, 1400, 200)) { BindingKind = "Special", Binding = "Total Page Count" }
+            : new("", band, "Text", "FootProbe", new(4000, 0, 1000, probe == "text with room" ? 800 : 200), "Notice1 Notice2 Notice3"));
+        return probe == "count" ? report : Format(report, "FootProbe", new PropertyEdit("CanGrow", "true"));
+    }
+
+    // A label that a field of the record hides, beside an amount that always prints. SP40 is not measured
+    // here: the label follows the record that the amount shows.
+    [Theory]
+    [InlineData("{customer.credit_limit} = 40", "Row4: 40.00", "Row9: FootLabel 90.00")]
+    [InlineData("{customer.credit_limit} <> 40", "Row4: FootLabel 40.00", "Row9: 90.00")]
+    public async Task ALabelHiddenByAFieldFollowsTheRecordOfItsPageAtABreak(string hidden, string first, string second)
+    {
+        byte[] report = Format(Report("field", 0), Label, new PropertyEdit("Suppress", Formula: hidden, Syntax: "Crystal"));
+        Assert.Equal([first, second], await FooterLines(Break(report, "Details", "NewPageAfter", "{customer.credit_limit} = 40"), 9));
+    }
+
+    [Theory]
+    [InlineData("=", "", "FootLabel ")]
+    [InlineData("<>", "FootLabel ", "")]
+    public async Task ALabelHiddenByAFieldFollowsTheRecordOfItsPageOnAFullPage(string comparison, string first, string second)
+    {
+        // The row that ends the first page comes from a print without the condition.
+        byte[] report = Report("field", 0);
+        string[] plain = await FooterLines(report, 70);
+        Assert.Equal(2, plain.Length);
+        int last = int.Parse(plain[0].AsSpan(3, plain[0].IndexOf(':') - 3), CultureInfo.InvariantCulture);
+        Assert.InRange(last, 2, 69);
+        Assert.Equal([$"Row{last}: FootLabel {last * 10}.00", "Row70: FootLabel 700.00"], plain);
+        report = Format(report, Label, new PropertyEdit("Suppress", Formula: FormattableString.Invariant($"{{customer.credit_limit}} {comparison} {last * 10}"), Syntax: "Crystal"));
+        Assert.Equal([$"Row{last}: {first}{last * 10}.00", $"Row70: {second}700.00"], await FooterLines(report, 70));
+    }
+
     // The converter can put the footer in the table of the groups. The tiers have 150 and 300.
     [Theory]
     [InlineData("Sum({customer.credit_limit}, {customer.tier}) < 150")]
@@ -380,27 +535,42 @@ public sealed class PageFooterRecordTests
         Assert.Contains(pdf.GetPage(2).GetWords(), w => w.Text == Label);
     }
 
-    [Fact]
-    public async Task ARowThatStartsOnAPageAndEndsOnTheNextCountsOnBoth()
+    [Theory]
+    // The tall row has a row below it, or is the last one, with only the report footer below it.
+    [InlineData(2)]
+    [InlineData(3)]
+    public async Task ARowThatStartsOnAPageAndEndsOnTheNextCountsOnBoth(int tall)
     {
-        // Row 2 is taller than a page. The first page shows its start, so its footer shows row 2 as well.
+        // One row is taller than a page. Each page that shows a part of it has its amount in the footer.
+        string[] lines = [.. Enumerable.Range(1, 90).Select(n => $"Line{n}")];
         byte[] report = Report("field", 0);
         report = Format(report, ReportDocument.Open(report).Layout.Sections.SelectMany(s => s.Objects).First(o => o.Binding == "customer.name").Name,
             new PropertyEdit("CanGrow", "true"));
         var rows = JsonSerializer.SerializeToElement(Enumerable.Range(1, 3).Select(i => new Dictionary<string, object?>
         {
-            ["customer.name"] = i == 2 ? string.Join("\r\n", Enumerable.Range(1, 90).Select(n => $"Line{n}")) : $"Row{i}",
+            ["customer.name"] = i == tall ? string.Join("\r\n", lines) : $"Row{i}",
             ["customer.account_code"] = $"A{i}", ["customer.tier"] = "A", ["customer.credit_limit"] = i * 10m
         }));
         using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(report, rows)).Pdf);
         Assert.True(pdf.NumberOfPages >= 2);
+        var printed = new List<string>();
+        int last = 0;
         foreach (var page in pdf.GetPages())
         {
             var words = page.GetWords().ToArray();
-            string expected = words.Any(w => w.Text == "Row3") ? "30.00" : words.Any(w => w.Text.StartsWith("Line", StringComparison.Ordinal)) ? "20.00" : "10.00";
             var label = Assert.Single(words, w => w.Text == Label);
-            Assert.Equal(expected, Assert.Single(words, w => w != label && Math.Abs(w.Letters[0].StartBaseLine.Y - label.Letters[0].StartBaseLine.Y) < 2).Text);
+            // From the top of the page down, whatever the order in the file.
+            var body = words.Where(w => w.Text == Closing || w.Text.StartsWith("Row", StringComparison.Ordinal) || w.Text.StartsWith("Line", StringComparison.Ordinal))
+                .OrderByDescending(w => w.Letters[0].StartBaseLine.Y).ToArray();
+            Assert.True(body.Length > 0, $"Page {page.Number} has only its footer.");
+            Assert.All(body, w => Assert.True(w.Letters[0].StartBaseLine.Y >= label.BoundingBox.Top, $"{w.Text} on page {page.Number} is not above the footer."));
+            printed.AddRange(body.Select(w => w.Text));
+            foreach (string text in body.Select(w => w.Text).Where(t => t != Closing))
+                last = text.StartsWith("Line", StringComparison.Ordinal) ? tall : int.Parse(text.AsSpan(3), CultureInfo.InvariantCulture);
+            Assert.Equal($"{last * 10}.00", Assert.Single(words, w => w != label && Math.Abs(w.Letters[0].StartBaseLine.Y - label.Letters[0].StartBaseLine.Y) < 2).Text);
         }
+        // Every line prints once and in order, between the rows around it.
+        Assert.Equal([.. Enumerable.Range(1, 3).SelectMany(i => i == tall ? lines : [$"Row{i}"]), Closing], printed);
     }
 
     [Theory]
@@ -465,6 +635,65 @@ public sealed class PageFooterRecordTests
         Assert.Equal($"=({text} & Globals!PageNumber)", copy.Element("Value")!.Value);
     }
 
+    // No section prints, so the page has no last section for the label to follow. SP40 is not measured here:
+    // the label follows the record of the amount beside it, which comes from a print without the condition.
+    [Theory]
+    [InlineData(null)]
+    [InlineData("{customer.credit_limit} > 0")]
+    public async Task ALabelHiddenByAFieldFollowsTheAmountWhenEverySectionIsSuppressed(string? suppress)
+    {
+        byte[] report = WithoutSections(Report("field", 0), suppress);
+        string[] plain = await OnlyPage(report, 9);
+        AssertOnlyTheFooterPrints(plain);
+        string amount = Assert.Single(plain, w => w.EndsWith(".00", StringComparison.Ordinal));
+        decimal credit = decimal.Parse(amount, NumberStyles.Number, CultureInfo.InvariantCulture);
+        foreach (var (comparison, shown) in new[] { ("=", false), ("<>", true) })
+        {
+            string hidden = FormattableString.Invariant($"{{customer.credit_limit}} {comparison} {credit:0}");
+            Assert.Equal(shown ? plain : plain.Where(w => w != Label), await OnlyPage(HideLabel(report, hidden), 9));
+        }
+    }
+
+    // Without records a comparison with a field does not hide the label, and the count of no records does.
+    // SP40 is not measured here. The rest of the page is that of a print without the condition.
+    [Theory]
+    [InlineData("field", false)]
+    [InlineData("field", true)]
+    [InlineData("label", false)]
+    [InlineData("label", true)]
+    public async Task ALabelWithAConditionNeedsNoRecord(string footer, bool suppressed)
+    {
+        byte[] report = Report(footer, 0);
+        if (suppressed) report = WithoutSections(report, null);
+        string[] plain = await OnlyPage(report, 0);
+        Assert.Single(plain, w => w == Label);
+        if (suppressed) AssertOnlyTheFooterPrints(plain);
+        Assert.Equal(plain, await OnlyPage(HideLabel(report, "{customer.credit_limit} = 40"), 0));
+        Assert.Equal(plain.Where(w => w != Label), await OnlyPage(HideLabel(report, "Count({customer.credit_limit}) = 0 Or {customer.credit_limit} = 40"), 0));
+    }
+
+    private static byte[] HideLabel(byte[] report, string formula) =>
+        Format(report, Label, new PropertyEdit("Suppress", Formula: formula, Syntax: "Crystal"));
+
+    // The sections that could give the footer a record, suppressed by the checkbox or by a formula.
+    private static byte[] WithoutSections(byte[] report, string? formula) =>
+        Break(Break(report, "Details", "SectionSuppress", formula), "Report footer", "SectionSuppress", formula);
+
+    private static void AssertOnlyTheFooterPrints(string[] words)
+    {
+        Assert.Single(words, w => w == Label);
+        Assert.DoesNotContain(words, w => w == Closing || w.StartsWith("Row", StringComparison.Ordinal));
+    }
+
+    // The words of a print with one page, in an order that does not depend on their places.
+    private static async Task<string[]> OnlyPage(byte[] report, int rows)
+    {
+        var printed = await PrintedReport.RenderAsync(report, Rows(rows));
+        Assert.Empty(printed.Warnings);
+        using var pdf = PdfDocument.Open(printed.Pdf);
+        return [.. Assert.Single(pdf.GetPages()).GetWords().Select(w => w.Text).Order(StringComparer.Ordinal)];
+    }
+
     // The copies that the pass makes in the page header of a label with this value and bookmark.
     private static XElement[] HeaderCopies(string value, string? bookmark, params (string Name, string Value)[] formulas)
     {
@@ -494,6 +723,21 @@ public sealed class PageFooterRecordTests
             var words = page.GetWords().ToArray();
             var label = Assert.Single(words, w => w.Text == Label);
             return Assert.Single(words, w => w != label && Math.Abs(w.Letters[0].StartBaseLine.Y - label.Letters[0].StartBaseLine.Y) < 2).Text;
+        }).ToArray();
+    }
+
+    // The last row of each page and the words on its lowest line. The details print the amount as well, so a
+    // page without its footer gives the whole line of a row here.
+    private static async Task<string[]> FooterLines(byte[] report, int rows)
+    {
+        using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(report, Rows(rows))).Pdf);
+        return pdf.GetPages().Select(page =>
+        {
+            var words = page.GetWords().ToArray();
+            int last = words.Where(w => w.Text.StartsWith("Row", StringComparison.Ordinal)).Max(w => int.Parse(w.Text.AsSpan(3), CultureInfo.InvariantCulture));
+            double lowest = words.Min(w => w.Letters[0].StartBaseLine.Y);
+            return $"Row{last}: " + string.Join(' ', words.Where(w => w.Letters[0].StartBaseLine.Y - lowest < 2)
+                .OrderBy(w => w.Letters[0].StartBaseLine.X).Select(w => w.Text));
         }).ToArray();
     }
 
