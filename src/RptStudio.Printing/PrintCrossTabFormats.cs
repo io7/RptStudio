@@ -46,7 +46,7 @@ internal sealed partial class PrintCrossTabFormats : IDisposable
         internal Dictionary<(object? Value, int Row), (CellFont Font, object? Display)> Evaluated { get; } = [];
     }
 
-    private sealed record CellFont(string Family, double Points, bool Bold, bool Italic, bool Underline, bool Strikeout, string Color, string Vertical = "Top")
+    private sealed record CellFont(string Family, double Points, bool Bold, bool Italic, bool Underline, bool Strikeout, string Color, string Vertical = "Top", string Horizontal = "General")
     {
         internal string Get(string key) => key switch
         {
@@ -55,12 +55,13 @@ internal sealed partial class PrintCrossTabFormats : IDisposable
             "FontWeight" => Bold ? "Bold" : "Normal",
             "FontStyle" => Italic ? "Italic" : "Normal",
             "VerticalAlign" => Vertical,
+            "TextAlign" => Horizontal,
             "TextDecoration" => Strikeout ? "LineThrough" : Underline ? "Underline" : "None",
             _ => Color,
         };
     }
 
-    private static bool FontRule(FormatRule rule) => rule.Property is "FontName" or "FontSize" or "FontStyle" or "Underline" or "Strikeout" or "FontColor" or "VerticalAlignment";
+    private static bool FontRule(FormatRule rule) => rule.Property is "FontName" or "FontSize" or "FontStyle" or "Underline" or "Strikeout" or "FontColor" or "VerticalAlignment" or "Alignment";
     private static bool CellRule(FormatRule rule) => FontRule(rule) || FormatProperties.IsNumericFormatProperty(rule.Property) || FormatProperties.IsTemporalFormatProperty(rule.Property);
 
     static PrintCrossTabFormats() => RdlEngineConfig.RegisterType(RdlType, typeof(PrintCrossTabFormats));
@@ -412,6 +413,8 @@ internal sealed partial class PrintCrossTabFormats : IDisposable
             {
                 var (format, formatIndex, roundPlaces) = grid.SummaryCell(intersection, i);
                 if (format == null) continue;
+                // BindSummaries gives the converted detail the same default.
+                if (grid.HasStoredSummaries && format.HAlign == HorizontalAlignment.Default) format = format with { HAlign = HorizontalAlignment.Right };
                 fields.TryGetValue(formatIndex ?? -1, out var placement);
                 var number = placement?.NumberDisplay ?? grid.SummaryNumber(intersection, i);
                 var expressions = Expressions(format, placement, aggregate, input, layout, roundPlaces, number, grid.NumberLanguage, out bool hasDecimals);
@@ -530,8 +533,9 @@ internal sealed partial class PrintCrossTabFormats : IDisposable
     {
         var literal = new CellFont(format.FontName ?? "Arial", format.FontSize ?? 10, format.Bold, format.Italic,
             format.Underline, placement?.Font?.Strikeout == true, format.ForeColor ?? "#000000",
-            placement?.Look?.VerticalAlignment ?? "Top");
-        string[] keys = ["FontFamily", "FontSize", "FontWeight", "FontStyle", "TextDecoration", "Color", "VerticalAlign"];
+            placement?.Look?.VerticalAlignment ?? "Top",
+            format.HAlign switch { HorizontalAlignment.Default => "General", HorizontalAlignment.Justify => "Justified", var align => align.ToString() });
+        string[] keys = ["FontFamily", "FontSize", "FontWeight", "FontStyle", "TextDecoration", "Color", "VerticalAlign", "TextAlign"];
         var values = keys.ToDictionary(key => key, key => Literal(literal.Get(key)));
         values["Format"] = RdlCulture.Convert(() => DateFormat(null, format) ?? CurrencyFormat(null, format)) is { Length: > 1 } expression && expression[0] == '='
             ? expression[1..] : Literal(format.FormatString ?? "");
@@ -592,6 +596,7 @@ internal sealed partial class PrintCrossTabFormats : IDisposable
                 "FontName" => key is "FontFamily" or "FontSize", "FontStyle" => key is "FontWeight" or "FontStyle" or "FontSize",
                 "FontSize" => key == "FontSize", "FontColor" => key == "Color",
                 "Underline" or "Strikeout" => key == "TextDecoration", "VerticalAlignment" => key == "VerticalAlign",
+                "Alignment" => key == "TextAlign",
                 _ => false
             });
             if (variable) values[key] = $"{RdlType}.Value({index}, {summary}, {input}, {Literal(key)})";
@@ -753,7 +758,9 @@ internal sealed partial class PrintCrossTabFormats : IDisposable
                 {
                     "FontName" => font with { Family = text }, "FontSize" => font with { Points = double.Parse(text, CultureInfo.InvariantCulture) },
                     "Underline" => font with { Underline = text == "true" }, "Strikeout" => font with { Strikeout = text == "true" },
-                    "FontColor" => font with { Color = text }, "VerticalAlignment" => font with { Vertical = text }, _ => font,
+                    "FontColor" => font with { Color = text }, "VerticalAlignment" => font with { Vertical = text },
+                    // A summary with the default alignment prints at the right of its cell.
+                    "Alignment" => font with { Horizontal = text switch { "General" => "Right", "Justify" => "Justified", _ => text } }, _ => font,
                 };
             }
         }

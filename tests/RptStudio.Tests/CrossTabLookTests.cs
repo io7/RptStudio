@@ -7,7 +7,7 @@ using Xunit;
 
 namespace RptStudio.Tests;
 
-// Text rotation and vertical alignment in the cells of a cross-tab. No print of them by Crystal Reports is on file
+// Text rotation and alignment in the cells of a cross-tab. No print of them by Crystal Reports is on file
 // (unmeasured): a cell's text turns and moves inside its own object as text elsewhere does (ObjectLookPrintTests).
 public sealed class CrossTabLookTests
 {
@@ -164,6 +164,81 @@ public sealed class CrossTabLookTests
         Assert.Equal(["100.00", "200.00"], runs.Where((r, i) => r.Y - small[i].Y > 4).Select(r => r.Text));
         Assert.Equal(plain.Length, runs.Length);
         Assert.Equal(2, runs.Where((r, i) => r != small[i]).Count());
+    }
+
+    private static bool IsAt(Run run, (int Column, int Row, string Text) cell)
+    {
+        var (left, top, right) = Object(cell.Column, cell.Row);
+        return run.Text == cell.Text && run.X >= left - 1 && run.X < right && Math.Abs(run.Y - top - Baseline) < 1;
+    }
+
+    // Alignment codes as the file stores them: 1 left, 2 center and 3 right.
+    private static void Aligned(Run run, int column, int row, string alignment)
+    {
+        var (left, _, right) = Object(column, row);
+        if (alignment == "1") Near(left, run.X);
+        else if (alignment == "2") Near((left + right) / 2, (run.X + run.EndX) / 2);
+        else Near(right, run.EndX);
+    }
+
+    // The values and the totals share one matrix box. Each keeps the horizontal alignment of its own object.
+    [Theory]
+    [InlineData("value", "1")]
+    [InlineData("value", "2")]
+    [InlineData("row total", "1")]
+    [InlineData("row total", "2")]
+    [InlineData("column total", "1")]
+    [InlineData("column total", "2")]
+    [InlineData("grand total", "1")]
+    [InlineData("grand total", "2")]
+    public async Task EachKindOfSummaryAlignsHorizontallyAlone(string role, string alignment)
+    {
+        var plain = (await Print(Insert())).ToList();
+        var runs = (await Print(Set(Insert(), role, new PropertyEdit("Alignment", alignment)))).ToList();
+        foreach (var cell in Roles[role].Cells)
+        {
+            Aligned(Assert.Single(plain, r => IsAt(r, cell)), cell.Column, cell.Row, "3");
+            Aligned(Assert.Single(runs, r => IsAt(r, cell)), cell.Column, cell.Row, alignment);
+            plain.RemoveAll(r => IsAt(r, cell));
+            runs.RemoveAll(r => IsAt(r, cell));
+        }
+        Assert.Equal(plain, runs);
+    }
+
+    // The default of a summary is the right of its cell. DefaultAttribute keeps the stored alignment.
+    [Theory]
+    [InlineData("0", "crCenteredHorizontally", "2")]
+    [InlineData("1", "crRightAligned", "3")]
+    [InlineData("1", "crDefaultHorAligned", "3")]
+    [InlineData("2", "DefaultAttribute", "2")]
+    public async Task AFormulaAlignsEachValueHorizontally(string stored, string otherwise, string expected)
+    {
+        var plain = (await Print(Insert())).ToList();
+        var runs = (await Print(Set(Insert(), "value", new PropertyEdit("Alignment", stored,
+            $"If CurrentFieldValue > 60 Then crLeftAligned Else {otherwise}", "Crystal")))).ToList();
+        foreach (var cell in Roles["value"].Cells)
+        {
+            Aligned(Assert.Single(runs, r => IsAt(r, cell)), cell.Column, cell.Row, cell.Text is "100.00" or "200.00" ? "1" : expected);
+            plain.RemoveAll(r => IsAt(r, cell));
+            runs.RemoveAll(r => IsAt(r, cell));
+        }
+        Assert.Equal(plain, runs);
+    }
+
+    // With one region its subtotal and the grand total print the same numbers, in rows of their own.
+    [Fact]
+    public async Task ASubtotalAlignsApartFromTheGrandTotal()
+    {
+        var doc = Insert(["Sales.Region", "Sales.City"]);
+        int index = doc.Layout.Sections.SelectMany(s => s.Objects)
+            .Single(o => o.GridId != null && o.Kind == "Field" && o.Bounds.Left == 3100 && o.Bounds.Top == 980).FormatIndex!.Value;
+        var runs = await Print(ReportDocument.Open(doc.SetObjectFormat(new(new("", index), [new("Alignment", "1")]))));
+        var totals = runs.Where(r => r.Text == "300.00").OrderBy(r => r.Y).ToArray();
+        Assert.Equal(2, totals.Length);
+        double left = Edge + 2 * Captions + Inside;
+        Near(left, totals[0].X);
+        Near(left + Column - 2 * Inside, totals[1].EndX);
+        Near(Row, totals[1].Y - totals[0].Y);
     }
 
     // A grid with two row levels has a caption for the subtotal of each region and one for the grand total.
