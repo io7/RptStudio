@@ -94,7 +94,106 @@ async function testNewSqliteReport({page, palette, editor, history, saveFile, cl
   assert.deepEqual(await fs.readFile(database), before);
   assert.deepEqual(await fs.readFile(file), saved);
   await preview.getByRole('button', {name:'Return to design'}).click();
+  await preview.waitFor({state:'detached'});
+  await testGroupRanking({view, history, saveFile, closeFile, openFile}, file, layout);
+}
+
+async function testGroupRanking({view, history, saveFile, closeFile, openFile}, file, original) {
+  const field = 'customer.tier', sum = 'customer.credit_limit';
+  const selectGroup = () => view.locator('#object-picker').selectOption({label:'Group by ' + field});
+  const button = name => view.getByRole('button', {name, exact:true});
+  const dialog = () => view.getByRole('dialog');
+  const direction = () => dialog().getByRole('combobox', {name:'Print the groups'});
+  const count = () => dialog().getByLabel('Number of groups (N)', {exact:true});
+  async function apply() {
+    await dialog().getByRole('button', {name:'OK', exact:true}).click();
+    await dialog().waitFor({state:'detached'});
+  }
+  async function ordinary() {
+    await button('Rank groups…').waitFor();
+    assert.ok(await view.getByRole('radio', {name:'Ascending', exact:true}).isChecked());
+    assert.ok(await button('Specified order or formula…').isEnabled());
+  }
+  async function ranked(order) {
+    await view.locator('#properties').getByText('Group order: ' + order, {exact:true}).waitFor();
+    assert.ok(await button('Change Top N or Bottom N…').isEnabled());
+    assert.equal(await button('Rank groups…').count(), 0);
+  }
+
+  assert.equal(original.groups[0].rankField, sum);
+  assert.ok(!original.groups[0].canRemoveRank);
+  await selectGroup();
+  await ordinary();
+  await button('Rank groups…').click();
+  assert.equal(await direction().inputValue(), 'Top');
+  assert.equal(await count().inputValue(), '5');
+  assert.ok((await dialog().innerText()).includes('Sum of ' + sum));
+  assert.equal(await direction().getByRole('option', {name:'Remove ranking'}).count(), 0);
+  await apply();
+  await ranked('Top 5');
+  await history('Undo');
+  await ordinary();
+  await history('Redo');
+  await ranked('Top 5');
+
+  await button('Change Top N or Bottom N…').click();
+  await direction().selectOption({label:'Bottom N'});
+  await count().fill('1');
+  await apply();
+  await ranked('Bottom 1');
+  await saveFile(file);
   await closeFile(file);
+  const bytes = await fs.readFile(file);
+  const layout = await run('inspect', bytes);
+  const [group] = layout.groups;
+  assert.equal(group.order, 'Bottom 1');
+  assert.equal(group.editableRankCount, 1);
+  assert.equal(group.canRemoveRank, true);
+  assert.equal(group.rankField, undefined);
+  assert.ok(!group.canSetOrder && !group.canEditOrder);
+  assert.deepEqual(layout.recordSorts, {
+    keys:[{kind:'Summary', field, direction:'Bottom 1', rankedBy:'Sum of ' + sum}], unreadable:0
+  });
+
+  // Gold has the smallest individual credit, but Silver has the smallest sum.
+  const rows = [['Gold','Ash',12], ['Silver','Elm',18], ['Gold','Oak',13], ['Bronze','Pine',30]]
+    .map(([tier, name, credit]) => ({[field]:tier, 'customer.name':name, [sum]:credit}));
+  async function printed(report) {
+    const result = await run('print-report', report, {rows});
+    const page = await run('print-page', Buffer.from(result.pdf, 'base64'), 1);
+    assert.equal(page.count, 1);
+    return page.text.trim().replace(/\s+/g, ' ');
+  }
+  assert.equal(await printed(bytes), 'Silver Elm 18.00 18.00');
+
+  view = await openFile(file);
+  await selectGroup();
+  await ranked('Bottom 1');
+  await button('Change Top N or Bottom N…').click();
+  assert.equal(await direction().inputValue(), 'Bottom');
+  assert.equal(await count().inputValue(), '1');
+  // Removal must ignore an unfinished edit to the count.
+  await count().fill('');
+  await direction().selectOption({label:'Remove ranking'});
+  assert.ok(!await count().isVisible() || await count().isDisabled());
+  await apply();
+  await ordinary();
+  await history('Undo');
+  await ranked('Bottom 1');
+  await history('Redo');
+  await ordinary();
+  await saveFile(file);
+  await closeFile(file);
+  const restored = await fs.readFile(file);
+  const unranked = await run('inspect', restored);
+  assert.deepEqual(unranked.groups, original.groups);
+  assert.deepEqual(unranked.recordSorts, original.recordSorts);
+  assert.equal(await printed(restored), 'Bronze Pine 30.00 30.00 Gold Ash 12.00 Oak 13.00 25.00 Silver Elm 18.00 18.00');
+  view = await openFile(file);
+  await selectGroup();
+  await ordinary();
+  await closeFile(file);
+  console.log('Installed VS Code ranked a new group by its sum, reopened Bottom 1 and restored all groups after removal.');
 }
 
 module.exports = {testNewSqliteReport};
