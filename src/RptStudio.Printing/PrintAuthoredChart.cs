@@ -1,3 +1,4 @@
+using System.Collections;
 using System.Data;
 using System.Globalization;
 using System.Xml.Linq;
@@ -30,6 +31,29 @@ internal static class PrintAuthoredChart
         layout?.Sections.SelectMany(section => section.Objects)
             .Where(o => o.Chart is { Type: not null, Data.Editable: true }) ?? [];
 
+    private static bool SelectedGroups(ReportDefinition report) =>
+        !string.IsNullOrWhiteSpace(report.GroupSelectionFormula) || report.Groups.Any(PrintTopN.Chooses);
+
+    // Group selection has already removed rows. Top N still leaves rows in the dataset
+    // for report totals, so follow the detail table's filters and order, once for all charts.
+    internal static async Task<int[]?> GroupOrderAsync(ReportDefinition report, string rdl, DataTable rows,
+        ReportLayout? layout, IDictionary? parameters)
+    {
+        if (rows.Rows.Count == 0 || report.Groups.Count == 0 || !SelectedGroups(report) || !Authored(layout).Any()) return null;
+        // An unresolved ranking prints all the groups with a warning. Do not chart them as the chosen N.
+        if (report.Groups.Any(g => g.TopN != null && !rows.Columns.Contains(RdlConverter.TopNRankField(g.Level)))) return null;
+        try
+        {
+            var positions = await SelectionProbe.GroupRowsAsync(report, rdl, rows, parameters, [], includeSortsWithoutDetails: true);
+            return Enumerable.Range(0, positions.Length).Where(i => positions[i] != null)
+                .OrderBy(i => positions[i]!.RecordNumber).ToArray();
+        }
+        catch (Exception e) when (e is NotSupportedException or InvalidDataException)
+        {
+            return null;
+        }
+    }
+
     // The value of one summary for each category; null where no record has a value.
     internal sealed record Series(string Label, decimal?[] Values, int[] Missing);
 
@@ -41,10 +65,11 @@ internal static class PrintAuthoredChart
     // rows is null when the print has no records; selected holds the rows the record selection keeps.
     // In a subreport a chart of two values says that it is not printed, rather than print one of them.
     internal static string Apply(ReportDefinition report, string rdl, DataTable? rows, ReportLayout? layout, ISet<int>? selected,
-        bool subreport = false)
+        bool subreport = false, int[]? groupOrder = null)
     {
         var authored = Authored(layout).ToArray();
         if (authored.Length == 0) return rdl;
+        bool selectedGroups = SelectedGroups(report);
         var document = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
         XNamespace ns = document.Root!.Name.Namespace;
         var plots = document.Descendants(ns + "Chart").ToLookup(plot => (string?)plot.Attribute("Name"));
@@ -62,7 +87,7 @@ internal static class PrintAuthoredChart
                 problem = "RptStudio prints this chart in the main report only.";
             else if (file.Type is not (SectionType.ReportHeader or SectionType.ReportFooter))
                 problem = "RptStudio prints this chart in the report header or report footer only.";
-            else if (!string.IsNullOrWhiteSpace(report.GroupSelectionFormula) || report.Groups.Any(PrintTopN.Chooses))
+            else if (report.Groups.Count == 0 && selectedGroups)
                 problem = "RptStudio does not print this chart in a report with a group selection.";
             // There a chart of one value keeps the report engine's print. The engine would print
             // only one of two values, so such a chart says that it is not printed.
@@ -73,10 +98,12 @@ internal static class PrintAuthoredChart
                 bool records = rows is { Rows.Count: > 0 };
                 if (records && !string.IsNullOrWhiteSpace(report.RecordSelectionFormula) && selected == null)
                     problem = "RptStudio cannot apply the record selection to this chart.";
-                else if (!WholeReport(plot) || DataSet(plot, filtered: !records || selected != null) is not { } set)
+                else if (records && selectedGroups && groupOrder == null)
+                    problem = "RptStudio cannot determine which groups print and in what order for this chart.";
+                else if (!WholeReport(plot, selectedGroups) || DataSet(plot, filtered: !records || selected != null) is not { } set)
                     problem = "RptStudio cannot read this chart's records.";
                 else if (rows != null)
-                    (data, problem) = Read(report, set, rows, selected, site.Chart!);
+                    (data, problem) = Read(report, set, rows, selected, groupOrder, site.Chart!);
             }
             Draw(plot, chart, site.Chart!, data, problem);
             changed = true;
@@ -87,11 +114,11 @@ internal static class PrintAuthoredChart
     internal static string SeriesLabel(ChartValue value) =>
         ChartTypes.SummaryName(value.Operation) + " of " + NativeChart.Column(value.Field.Name);
 
-    private static (Data, string?) Read(ReportDefinition report, XElement set, DataTable rows, ISet<int>? selected, ChartDefinition definition)
+    private static (Data, string?) Read(ReportDefinition report, XElement set, DataTable rows, ISet<int>? selected, int[]? groupOrder, ChartDefinition definition)
     {
         var spec = definition.Data!;
         // Without records the dataset has no columns to look in.
-        if (rows.Rows.Count == 0) return (Data.Empty, null);
+        if (rows.Rows.Count == 0 || groupOrder is { Length: 0 }) return (Data.Empty, null);
         DataColumn? Column(string field) => FieldColumn(report, set, rows, field);
         var columns = spec.Values.Select(v => Column(v.Field.Name)).ToArray();
         // Count counts the records with a value of any type. A column with no value at all is read
@@ -103,8 +130,10 @@ internal static class PrintAuthoredChart
 
         // One entry per category value, with the values of each series that are present.
         var groups = new SortedDictionary<object, (string Label, List<decimal>[] Values, int[] Missing)>(Comparer<object>.Create(Compare));
+        // A category may recur across groups. Its first visible record fixes its position.
+        var categories = groupOrder == null ? null : new List<object>();
         int uncategorised = 0;
-        for (int i = 0; i < rows.Rows.Count; i++)
+        foreach (int i in groupOrder ?? Enumerable.Range(0, rows.Rows.Count))
         {
             if (selected != null && !selected.Contains(i)) continue;
             var row = rows.Rows[i];
@@ -122,6 +151,7 @@ internal static class PrintAuthoredChart
                     return (Data.Empty, $"RptStudio prints a chart with up to {MostCategories} categories.");
                 group = (label, columns.Select(_ => new List<decimal>()).ToArray(), new int[columns.Length]);
                 groups.Add(id, group);
+                categories?.Add(id);
             }
             for (int s = 0; s < columns.Length; s++)
             {
@@ -136,7 +166,7 @@ internal static class PrintAuthoredChart
                 catch (OverflowException) { return (Data.Empty, "A value is too large for RptStudio to chart."); }
             }
         }
-        var list = groups.Values.ToArray();
+        var list = categories == null ? groups.Values.ToArray() : categories.Select(id => groups[id]).ToArray();
         Series[] series;
         try
         {
@@ -603,21 +633,23 @@ internal static class PrintAuthoredChart
         return factor > 0 && double.TryParse(text[..^2], NumberStyles.Float, CultureInfo.InvariantCulture, out double n) ? n * factor : null;
     }
 
-    // The checks below follow PrintChartPalette's: a chart in the report header or footer
-    // that sees every record of its dataset.
-    private static bool WholeReport(XElement plot)
+    // PrintAllRecords can redirect a chart to the dataset used for totals. The authored
+    // chart still reads the visible rows, using the duplicate dataset only for field bindings.
+    private static bool WholeReport(XElement plot, bool selectedGroups)
     {
         XNamespace ns = plot.Name.Namespace;
         var scopes = plot.Ancestors().Where(a => a.Element(ns + "DataSetName") != null).ToArray();
         if (scopes.Length == 0) return true;
         if (scopes is not [var table] || table.Name != ns + "Table" ||
             table.Parent?.Parent?.Name != ns + "Body" ||
-            (string?)table.Element(ns + "DataSetName") != (string?)plot.Element(ns + "DataSetName") ||
-            table.Element(ns + "Filters") != null) return false;
+            !(selectedGroups && PrintAllRecords.ReadsAll(plot)) &&
+                (string?)table.Element(ns + "DataSetName") != (string?)plot.Element(ns + "DataSetName")) return false;
+        // The probe includes Table1's filters. A separate header table has no such guarantee.
         if (plot.Ancestors(ns + "Footer").FirstOrDefault() is { } footer && footer.Parent == table)
             return (string?)table.Attribute("Name") == "Table1" &&
+                (selectedGroups || table.Element(ns + "Filters") == null) &&
                 (string?)footer.Element(ns + "RepeatOnNewPage") != "true";
-        return table.Element(ns + "TableGroups") == null &&
+        return table.Element(ns + "Filters") == null && table.Element(ns + "TableGroups") == null &&
             table.Element(ns + "Details")?.Element(ns + "Grouping") == null &&
             plot.Ancestors(ns + "Header").FirstOrDefault() is { } header && header.Parent == table &&
             (string?)header.Element(ns + "RepeatOnNewPage") == "false";

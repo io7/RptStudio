@@ -361,7 +361,8 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
             printRdl = PrintChartPalette.Apply(printModel, printRdl, rows, layout, charted);
             var authored = PrintAuthoredChart.NeedsSelection(printModel, layout)
                 ? charted ?? await SelectionProbe.SelectedIndicesAsync(mainRdl, rows, parms) : null;
-            printRdl = PrintAuthoredChart.Apply(printModel, printRdl, rows, layout, authored);
+            var groupOrder = await PrintAuthoredChart.GroupOrderAsync(printModel, mainRdl, rows, layout, parms);
+            printRdl = PrintAuthoredChart.Apply(printModel, printRdl, rows, layout, authored, groupOrder: groupOrder);
         }
         else printRdl = PrintAuthoredChart.Apply(printModel, printRdl, null, layout, null);
 
